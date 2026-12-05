@@ -10,14 +10,37 @@ SCROLL=0
 WIDTH=$(tput cols)
 
 HEALTH=100
+MAXHEALTH=100
 FUEL=100
 MAXFUEL=100
+AMMO=0
+MAXAMMO=0
 SCRAP=0
 KILLS=0
 DISTANCE=0
 
+SCRAPKILL=4
+ZDAMAGE=5
+
+REFUELPRICE=10
+REPAIRPRICE=10
+AMMOPRICE=5
+ARMORPRICE=30
+GUNPRICE=40
+FUELPRICE=30
+PRICEUP=20
+
+CARS=()
+NCAR=0
+MAXCAR=3
+CARW=10
+ARMORS=0
+GUNS=0
+
 STATE="drive"
 TX=2
+BASEX=2
+MINSTOP=$((2 + MAXCAR * CARW))
 
 MAXZ=5
 LASTSPAWN=0
@@ -35,12 +58,14 @@ NEXTSTATION=100
 MSG=""
 MSGTIMER=0
 
-ITEMS=(
-    "Refuel  (+30 fuel, 10 scrap)"
-    "Repair  (soon)"
-    "Armor   (soon)"
-    "Gun     (soon)"
-    "Resume journey"
+HELP=(
+    "Fills the tank by 25"
+    "Heals 20 health"
+    "10 bullets for the guns"
+    "Zombie hits hurt 2 less"
+    "Lets you shoot with SPACE"
+    "Tank holds 25 more fuel"
+    "Leave the station"
 )
 CHOICE=0
 POPMSG=""
@@ -73,7 +98,7 @@ draw_clipped() {
 
 draw_stats() {
     tput cup 0 0
-    printf "HEALTH: %-4s FUEL: %-4s SCRAP: %-4s KILLS: %-4s DIST: %-6s" "$HEALTH" "$FUEL" "$SCRAP" "$KILLS" "$DISTANCE"
+    printf "HEALTH: %-4s FUEL: %-4s AMMO: %-4s SCRAP: %-4s KILLS: %-4s DIST: %-6s" "$HEALTH" "$FUEL" "$AMMO" "$SCRAP" "$KILLS" "$DISTANCE"
 }
 
 clear_zombies() {
@@ -87,9 +112,107 @@ clear_zombies() {
     done
 }
 
+draw_carriage() {
+    CX=$1
+
+    case "$2" in
+        A)
+            C1=" ________ "
+            C2="|##ARMOR#|"
+            ;;
+        G)
+            C1="   _[]=== "
+            C2="|  GUN   |"
+            ;;
+        F)
+            C1=" (------) "
+            C2="|  FUEL  |"
+            ;;
+    esac
+    C3="|_(${WHEEL})(${WHEEL})_|"
+
+    tput cup 7 $((CX - 1))
+    echo " $C1"
+    tput cup 8 $((CX - 1))
+    echo " $C2"
+    tput cup 9 $((CX - 1))
+    echo " $C3"
+}
+
+draw_train() {
+    LINE1='   _____       '
+    LINE2=' _|   []|__||   '
+    LINE3="|_{${WHEEL}}----{${WHEEL}}_\\ "
+
+    tput cup 7 $((TX - 1))
+    echo " $LINE1 "
+    tput cup 8 $((TX - 1))
+    echo " $LINE2 "
+    tput cup 9 $((TX - 1))
+    echo " $LINE3 "
+
+    for ((c=0; c<NCAR; c++))
+    do
+        draw_carriage $((TX - CARW * (c + 1))) "${CARS[$c]}"
+    done
+}
+
+shoot() {
+    if [ $GUNS -eq 0 ]; then
+        MSG="you need a gun carriage!"
+        MSGTIMER=10
+        return
+    fi
+
+    if [ $AMMO -le 0 ]; then
+        MSG="click... out of ammo!"
+        MSGTIMER=10
+        return
+    fi
+
+    TARGET=-1
+    for ((z=0; z<MAXZ; z++))
+    do
+        if [ ${ZALIVE[$z]} -eq 1 ]; then
+            if [ $TARGET -eq -1 ] || [ ${ZX[$z]} -lt ${ZX[$TARGET]} ]; then
+                TARGET=$z
+            fi
+        fi
+    done
+
+    if [ $TARGET -eq -1 ]; then
+        MSG="nothing to shoot at"
+        MSGTIMER=10
+        return
+    fi
+
+    tput cup 9 ${ZX[$TARGET]}
+    echo -n "   "
+    ZALIVE[$TARGET]=0
+    AMMO=$((AMMO - 1))
+    KILLS=$((KILLS + 1))
+    SCRAP=$((SCRAP + SCRAPKILL))
+    MSG="BANG! +$SCRAPKILL scrap"
+    MSGTIMER=10
+}
+
+build_items() {
+    ITEMS=(
+        "Refuel (+25 fuel) - ${REFUELPRICE} scrap"
+        "Repair (+20 hp) - ${REPAIRPRICE} scrap"
+        "Ammo (+10) - ${AMMOPRICE} scrap"
+        "Armor carriage - ${ARMORPRICE} scrap"
+        "Gun carriage - ${GUNPRICE} scrap"
+        "Fuel carriage - ${FUELPRICE} scrap"
+        "Resume journey"
+    )
+}
+
 draw_menu() {
+    build_items
+
     tput cup 12 2
-    echo "+--------------------------------+"
+    printf "+--------------------------------+"
     tput cup 13 2
     printf "| %-30s |" "STATION SHOP"
 
@@ -103,17 +226,104 @@ draw_menu() {
         fi
     done
 
-    tput cup 19 2
-    echo "+--------------------------------+"
-    tput cup 20 2
+    DIV=$((14 + ${#ITEMS[@]}))
+    tput cup $DIV 2
+    printf "+--------------------------------+"
+    tput cup $((DIV + 1)) 2
     printf "| %-30s |" "$POPMSG"
-    tput cup 21 2
-    echo "+--------------------------------+"
+    tput cup $((DIV + 2)) 2
+    printf "+--------------------------------+"
+}
+
+buy_refuel() {
+    if [ $FUEL -ge $MAXFUEL ]; then
+        POPMSG="tank is already full"
+    elif [ $SCRAP -lt $REFUELPRICE ]; then
+        POPMSG="not enough scrap..."
+    else
+        SCRAP=$((SCRAP - REFUELPRICE))
+        FUEL=$((FUEL + 25))
+        if [ $FUEL -gt $MAXFUEL ]; then
+            FUEL=$MAXFUEL
+        fi
+        POPMSG="refuelled!"
+    fi
+}
+
+buy_repair() {
+    if [ $HEALTH -ge $MAXHEALTH ]; then
+        POPMSG="train is already fine"
+    elif [ $SCRAP -lt $REPAIRPRICE ]; then
+        POPMSG="not enough scrap..."
+    else
+        SCRAP=$((SCRAP - REPAIRPRICE))
+        HEALTH=$((HEALTH + 20))
+        if [ $HEALTH -gt $MAXHEALTH ]; then
+            HEALTH=$MAXHEALTH
+        fi
+        POPMSG="repaired!"
+    fi
+}
+
+buy_ammo() {
+    if [ $GUNS -eq 0 ]; then
+        POPMSG="you have no gun carriage"
+    elif [ $AMMO -ge $MAXAMMO ]; then
+        POPMSG="ammo is already full"
+    elif [ $SCRAP -lt $AMMOPRICE ]; then
+        POPMSG="not enough scrap..."
+    else
+        SCRAP=$((SCRAP - AMMOPRICE))
+        AMMO=$((AMMO + 10))
+        if [ $AMMO -gt $MAXAMMO ]; then
+            AMMO=$MAXAMMO
+        fi
+        POPMSG="ammo restocked!"
+    fi
+}
+
+buy_carriage() {
+    TYPE=$1
+
+    if [ "$TYPE" = "A" ]; then
+        PRICE=$ARMORPRICE
+    elif [ "$TYPE" = "G" ]; then
+        PRICE=$GUNPRICE
+    else
+        PRICE=$FUELPRICE
+    fi
+
+    if [ $NCAR -ge $MAXCAR ]; then
+        POPMSG="train is full ($MAXCAR max)"
+    elif [ $SCRAP -lt $PRICE ]; then
+        POPMSG="not enough scrap..."
+    else
+        SCRAP=$((SCRAP - PRICE))
+        CARS+=("$TYPE")
+        NCAR=$((NCAR + 1))
+        BASEX=$((2 + NCAR * CARW))
+
+        if [ "$TYPE" = "A" ]; then
+            ARMORS=$((ARMORS + 1))
+            ARMORPRICE=$((ARMORPRICE + PRICEUP))
+            POPMSG="armor carriage added!"
+        elif [ "$TYPE" = "G" ]; then
+            GUNS=$((GUNS + 1))
+            MAXAMMO=$((MAXAMMO + 10))
+            AMMO=$((AMMO + 10))
+            GUNPRICE=$((GUNPRICE + PRICEUP))
+            POPMSG="gun added! SPACE = shoot"
+        else
+            MAXFUEL=$((MAXFUEL + 25))
+            FUELPRICE=$((FUELPRICE + PRICEUP))
+            POPMSG="bigger fuel tank!"
+        fi
+    fi
 }
 
 shop() {
     CHOICE=0
-    POPMSG="j/k or arrows, Enter = select"
+    POPMSG="${HELP[0]}"
 
     while read -rsn1 -t 0.01 JUNK; do :; done
 
@@ -132,34 +342,27 @@ shop() {
             k|h|$'\e[A'|$'\e[D')
                 CHOICE=$((CHOICE - 1))
                 if [ $CHOICE -lt 0 ]; then
-                    CHOICE=$((${#ITEMS[@]} - 1))
+                    CHOICE=$((${#HELP[@]} - 1))
                 fi
+                POPMSG="${HELP[$CHOICE]}"
                 ;;
             j|l|$'\e[B'|$'\e[C')
                 CHOICE=$((CHOICE + 1))
-                if [ $CHOICE -ge ${#ITEMS[@]} ]; then
+                if [ $CHOICE -ge ${#HELP[@]} ]; then
                     CHOICE=0
                 fi
+                POPMSG="${HELP[$CHOICE]}"
                 ;;
             ""|" ")
-                if [ $CHOICE -eq 0 ]; then
-                    if [ $FUEL -ge $MAXFUEL ]; then
-                        POPMSG="you are already full..."
-                    elif [ $SCRAP -lt 10 ]; then
-                        POPMSG="not enough scrap..."
-                    else
-                        SCRAP=$((SCRAP - 10))
-                        FUEL=$((FUEL + 30))
-                        if [ $FUEL -gt $MAXFUEL ]; then
-                            FUEL=$MAXFUEL
-                        fi
-                        POPMSG="refuelled!"
-                    fi
-                elif [ $CHOICE -eq 4 ]; then
-                    break
-                else
-                    POPMSG="not available yet..."
-                fi
+                case $CHOICE in
+                    0) buy_refuel ;;
+                    1) buy_repair ;;
+                    2) buy_ammo ;;
+                    3) buy_carriage A ;;
+                    4) buy_carriage G ;;
+                    5) buy_carriage F ;;
+                    6) break ;;
+                esac
                 ;;
         esac
 
@@ -167,7 +370,7 @@ shop() {
         draw_menu
     done
 
-    for ((r=12; r<=21; r++))
+    for ((r=12; r<=23; r++))
     do
         tput cup $r 0
         tput el
@@ -201,7 +404,7 @@ do
 
     elif [ "$STATE" = "arrive" ]; then
         TX=$((TX + 1))
-        if [ $TX -ge $((SX + 11)) ]; then
+        if [ $TX -ge $((SX + 20)) ] && [ $TX -ge $MINSTOP ]; then
             STATE="shop"
         fi
 
@@ -209,8 +412,8 @@ do
         TX=$((TX - 1))
         SX=$((SX - 2))
         SCROLL=$((SCROLL + 2))
-        if [ $TX -le 2 ]; then
-            TX=2
+        if [ $TX -le $BASEX ]; then
+            TX=$BASEX
             STATE="drive"
         fi
     fi
@@ -239,16 +442,7 @@ do
         WHEEL="x"
     fi
 
-    LINE1='   _____       '
-    LINE2=' _|   []|__||   '
-    LINE3="|_{${WHEEL}}----{${WHEEL}}_\\ "
-
-    tput cup 7 $((TX - 1))
-    echo " $LINE1 "
-    tput cup 8 $((TX - 1))
-    echo " $LINE2 "
-    tput cup 9 $((TX - 1))
-    echo " $LINE3 "
+    draw_train
 
     # track
     OFFSET=$((SCROLL % 4))
@@ -284,13 +478,17 @@ do
 
                 ZALIVE[$z]=0
                 KILLS=$((KILLS + 1))
-                SCRAP=$((SCRAP + 3))
-                MSG="SPLAT! +3 scrap"
+                SCRAP=$((SCRAP + SCRAPKILL))
+                MSG="SPLAT! +$SCRAPKILL scrap"
                 MSGTIMER=10
 
                 if [ $((RANDOM % 4)) -eq 0 ]; then
-                    HEALTH=$((HEALTH - 5))
-                    MSG="SPLAT! +3 scrap ... but damage done -5 health"
+                    DMG=$((ZDAMAGE - 2 * ARMORS))
+                    if [ $DMG -lt 1 ]; then
+                        DMG=1
+                    fi
+                    HEALTH=$((HEALTH - DMG))
+                    MSG="SPLAT! +$SCRAPKILL scrap ... ouch! -$DMG health"
                 fi
             fi
         fi
@@ -305,7 +503,9 @@ do
         fi
     fi
 
-    if [ "$STATE" != "shop" ] && [ $((FRAME % 10)) -eq 0 ]; then
+    # fuel: more carriages = burns faster
+    BURN=$((10 - NCAR))
+    if [ "$STATE" != "shop" ] && [ $((FRAME % BURN)) -eq 0 ]; then
         FUEL=$((FUEL - 1))
     fi
 
@@ -317,11 +517,20 @@ do
     fi
 
     FRAME=$((FRAME + 1))
-    sleep $SPEED
+
+    PRESS=""
+    read -rsn1 -t $SPEED PRESS
+    if [ "$PRESS" = " " ]; then
+        shoot
+    fi
 done
 
 tput cnorm
 stty echo
 clear
-echo "GAME OVER"
+if [ $HEALTH -le 0 ]; then
+    echo "GAME OVER - zombies wrecked your train"
+else
+    echo "GAME OVER - out of fuel"
+fi
 echo "Kills: $KILLS   Scrap: $SCRAP   Distance: $DISTANCE"
