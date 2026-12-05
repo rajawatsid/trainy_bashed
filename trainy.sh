@@ -1,25 +1,46 @@
 #!/bin/bash
 
+clear
+tput civis
 
+SPEED=0.1
+FRAME=0
 WIDTH=$(tput cols)
-TRAIN="choo"
-SPEED=0.05    # smaller number = faster train
 
-LINE1="   _____  \  /"
-LINE2=" _|   []|__||_"
-LINE3="/_{O}-{O}-{O}_\ "
+trap 'tput cnorm; clear; exit' INT
 
-for ((i=0; i<WIDTH; i++))
+# track of the pattern ====
+TRACK=""
+for ((i=0; i<100; i++))
 do
-    clear
+    TRACK="${TRACK}===|"
+done
 
-    # for space before train
-    SPACES=$(printf "%*s" "$i" "")
-    
-    echo "${SPACES}${LINE1}"
-    echo "${SPACES}${LINE2}"
-    echo "${SPACES}${LINE3}"
-    
+while true
+do
+    # wheel look for this frame
+    if [ $((FRAME % 2)) -eq 0 ]; then
+        WHEEL="+"
+    else
+        WHEEL="x"
+    fi
 
+    LINE1='   _____ '
+    LINE2=' _|   []|__||'
+    LINE3="|_{${WHEEL}}----{${WHEEL}}_\\ "
+
+
+    tput cup 5 2
+    echo "$LINE1"
+    tput cup 6 2
+    echo "$LINE2"
+    tput cup 7 2
+    echo "$LINE3"
+
+    OFFSET=$((FRAME % 4))
+    tput cup 8 0
+    echo "${TRACK:$OFFSET:$WIDTH}"
+
+    FRAME=$((FRAME + 1))
     sleep $SPEED
 done
