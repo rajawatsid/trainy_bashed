@@ -11,7 +11,7 @@ choo choo train
 ## roadmaps
 ### make moving train
 - [x] train moves across terminal, it should stay in left sided
-- [ ] asjust speed
+- [ ] adjust speed
 - [x] ASCII train
 
 ### stats
@@ -33,17 +33,17 @@ choo choo train
 
 ### stations
 - [x] should appear at every few distance
-- [ ] when train stops, an announcement should be given
-- [ ] shop menu
-    - [ ] repair
-    - [ ] refuel
-    - [ ] upgrades
-- [ ] leave station to continue
+- [x] when train stops, an shop menu should be given
+- [x] shop menu
+    - [x] repair
+    - [x] refuel
+    - [x] upgrades
+- [x] leave station to continue
 
 ### upgrades
-- [ ] armor carriage
-- [ ] gun carriage
-- [ ] fuel tank carriage, for more fuel (not applicable for nuclear fuel, need special carriage for that)
+- [x] armor carriage
+- [x] gun carriage
+- [x] fuel tank carriage, for more fuel (not applicable for nuclear fuel, need special carriage for that)
 
 ## game logic
 | Stat | Start Value |

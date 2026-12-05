@@ -1,5 +1,15 @@
 #!/bin/bash
 
+OLDTTY=$(stty -g)
+
+cleanup() {
+    stty "$OLDTTY"
+    tput cnorm
+}
+
+trap cleanup EXIT
+trap 'clear; exit' INT TERM
+
 clear
 tput civis
 stty -echo
@@ -30,6 +40,19 @@ GUNPRICE=40
 FUELPRICE=30
 PRICEUP=20
 
+# carriage designs: every line must be exactly 10 characters wide
+# W in the wheel line becomes the spinning wheel (+ / x)
+ART_A1=" ________ "
+ART_A2="|##ARMOR#|"
+ART_A3="|_(W)(W)_|"
+
+ART_G1="   _[]=== "
+ART_G2="|  GUN   |"
+ART_G3="|_(W)(W)_|"
+
+ART_F1=" (-FUEL-) "
+ART_F3="|_(W)(W)_|"
+
 CARS=()
 NCAR=0
 MAXCAR=3
@@ -57,6 +80,7 @@ NEXTSTATION=100
 
 MSG=""
 MSGTIMER=0
+CHEAT=""
 
 HELP=(
     "Fills the tank by 25"
@@ -64,13 +88,11 @@ HELP=(
     "10 bullets for the guns"
     "Zombie hits hurt 2 less"
     "Lets you shoot with SPACE"
-    "Tank holds 25 more fuel"
+    "+25 max fuel, comes filled free"
     "Leave the station"
 )
 CHOICE=0
 POPMSG=""
-
-trap 'tput cnorm; stty echo; clear; exit' INT
 
 TRACK=""
 for ((i=0; i<100; i++))
@@ -98,7 +120,7 @@ draw_clipped() {
 
 draw_stats() {
     tput cup 0 0
-    printf "HEALTH: %-4s FUEL: %-4s AMMO: %-4s SCRAP: %-4s KILLS: %-4s DIST: %-6s" "$HEALTH" "$FUEL" "$AMMO" "$SCRAP" "$KILLS" "$DISTANCE"
+    printf "HEALTH: %-4s FUEL: %-8s AMMO: %-4s SCRAP: %-6s KILLS: %-4s DIST: %-6s" "$HEALTH" "$FUEL/$MAXFUEL" "$AMMO" "$SCRAP" "$KILLS" "$DISTANCE"
 }
 
 clear_zombies() {
@@ -117,19 +139,32 @@ draw_carriage() {
 
     case "$2" in
         A)
-            C1=" ________ "
-            C2="|##ARMOR#|"
+            C1=$ART_A1
+            C2=$ART_A2
+            C3=$ART_A3
             ;;
         G)
-            C1="   _[]=== "
-            C2="|  GUN   |"
+            C1=$ART_G1
+            C2=$ART_G2
+            C3=$ART_G3
             ;;
         F)
-            C1=" (------) "
-            C2="|  FUEL  |"
+            FILLED=$(( (FUEL * 8 + MAXFUEL - 1) / MAXFUEL ))
+            BAR=""
+            for ((b=0; b<8; b++))
+            do
+                if [ $b -lt $FILLED ]; then
+                    BAR="${BAR}#"
+                else
+                    BAR="${BAR}-"
+                fi
+            done
+            C1=$ART_F1
+            C2="|${BAR}|"
+            C3=$ART_F3
             ;;
     esac
-    C3="|_(${WHEEL})(${WHEEL})_|"
+    C3=${C3//W/$WHEEL}
 
     tput cup 7 $((CX - 1))
     echo " $C1"
@@ -315,8 +350,9 @@ buy_carriage() {
             POPMSG="gun added! SPACE = shoot"
         else
             MAXFUEL=$((MAXFUEL + 25))
+            FUEL=$((FUEL + 25))
             FUELPRICE=$((FUELPRICE + PRICEUP))
-            POPMSG="bigger fuel tank!"
+            POPMSG="fuel carriage! +25 tank, filled free"
         fi
     fi
 }
@@ -366,6 +402,7 @@ shop() {
                 ;;
         esac
 
+        draw_train
         draw_stats
         draw_menu
     done
@@ -503,7 +540,6 @@ do
         fi
     fi
 
-    # fuel: more carriages = burns faster
     BURN=$((10 - NCAR))
     if [ "$STATE" != "shop" ] && [ $((FRAME % BURN)) -eq 0 ]; then
         FUEL=$((FUEL - 1))
@@ -523,10 +559,22 @@ do
     if [ "$PRESS" = " " ]; then
         shoot
     fi
+
+    if [ -n "$PRESS" ]; then
+        CHEAT="${CHEAT}${PRESS}"
+        if [ ${#CHEAT} -gt 11 ]; then
+            CHEAT=${CHEAT: -11}
+        fi
+
+        if [ "$CHEAT" = "goodgameggs" ] && [ "$STATE" != "arrive" ]; then
+            SCRAP=$((SCRAP + 10000))
+            MSG="good game! +10000 scrap"
+            MSGTIMER=10
+            CHEAT=""
+        fi
+    fi
 done
 
-tput cnorm
-stty echo
 clear
 if [ $HEALTH -le 0 ]; then
     echo "GAME OVER - zombies wrecked your train"
