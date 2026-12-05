@@ -42,7 +42,7 @@ ZSCRAP=(4 6 15 10)    # scrap reward
 ZDMGT=(6 5 12 4)      # health damage if it hurts the train
 ZWEAR=(1 1 6 2)       # durability the plow loses when it rams one
 LOOTFUEL=5            # looter drops this much fuel when SHOT
-LOOTAMMO=3            # ...and this much ammo
+LOOTAMMO=3            # and this much ammo
 
 REFUELPRICE=10
 REPAIRPRICE=10
@@ -96,11 +96,37 @@ ART_F3="|(W)_(W)|="
 
 CARS=()
 NCAR=0
-MAXCAR=3
+MAXCAR=4
 CARW=10
 GUNS=0
 AMMOCARS=0
 FUELCARS=0
+SOLARCARS=0
+
+# fuel types: 0 Coal, 1 Battery, 2 Diesel, 3 Biofuel, 4 Nuclear
+FTNAME=("Coal" "Battery" "Diesel" "Biofuel" "Nuclear")
+FTBASE=(100 60 120 70 600)          # base tank size
+FTEFF=(10 10 16 9 70)               # efficiency x10 (higher = burns slower)
+FTPRICE=(15 25 70 25 250)           # scrap to swap to this fuel
+FTREFNAME=("Refuel" "Recharge" "Refuel" "Refuel" "New rods")
+FTUNIT=("coal" "" "diesel" "biofuel" "")
+FTREFAMT=(25 25 25 25 100)          # amount added by the station refuel
+FTREFPRICE=(10 6 14 6 40)
+FTDONE=("refuelled!" "recharged!" "refuelled!" "refuelled!" "new rods fitted!")
+FTDESC=("Cheap & reliable. Default." "Cheap. Recharge; solar-ready" "Efficient but pricey refills" "Cheap. Zombie kills add fuel" "Practically unlimited fuel.")
+FTYPE=0
+BIOKILL=2          # biofuel: fuel gained per zombie killed
+SOLARPRICE=50
+SOLAREVERY=8       # solar carriage adds 1 charge every N frames (battery only)
+
+# ammo upgrades (LV0 = standard)
+AMMOLVL=0
+MAXAMMOLVL=3
+AMMOUPPRICE=35
+AMMOUPUP=30
+AMMONAMES=("Standard" "Hollow" "AP" "Explosive")
+GUNDMGS=(1 2 3 3)       # damage per hit
+MISSPCTS=(25 25 20 10)  # chance to miss, in percent
 
 STATE="drive"
 TX=2
@@ -133,20 +159,31 @@ MSGTIMER=0
 CHEAT=""
 
 HELP=(
-    "Fills the tank by 25"
+    ""
     "Heals 20 health"
     "10 bullets for the guns"
+    "Tougher rounds, +10 ammo space"
     "New plow tier, full durability"
     "Restores 20 plow durability"
     "Auto-shoots zombies (+SPACE)"
     "+20 ammo storage, comes filled"
-    "+25 max fuel, filled free"
+    ""
+    "Charges battery fuel in motion"
     "+25 tank, slower burn (max 3)"
     "Leave the station"
 )
+IDX_FUEL=8
 CHOICE=0
 POPMSG=""
 MENUTOP=11
+VIEW=0
+VISIBLE=9
+FOCUS=0
+PCHOICE=0
+PCONF=-1
+PANMSG=""
+PANSHOWN=0
+PCOL=38
 
 TRACK=""
 for ((i=0; i<100; i++))
@@ -230,17 +267,25 @@ draw_stats() {
     goto 0 0
     printf "HEALTH: %-4s FUEL: %-8s AMMO: %-7s SCRAP: %-6s KILLS: %-4s DIST: %-6s" "$HEALTH" "$FUEL/$MAXFUEL" "$AMMO/$MAXAMMO" "$SCRAP" "$KILLS" "$DISTANCE"
 
-    goto 2 2
+    local ptxt ftxt atxt
     if [ $FRONTLVL -eq 0 ]; then
-        printf "%-60s" "PLOW: none (buy one at a station)"
+        ptxt="PLOW: none"
     else
         bar $PLOWDUR $PLOWMAX
         if [ $PLOWDUR -le 0 ]; then
-            printf "%-60s" "PLOW: [${BAR}] 0/${PLOWMAX} BROKEN - repair it!"
+            ptxt="PLOW: [${BAR}] BROKEN!"
         else
-            printf "%-60s" "PLOW: [${BAR}] ${PLOWDUR}/${PLOWMAX} ${PLOWNAMES[$FRONTLVL]}"
+            ptxt="PLOW: [${BAR}] ${PLOWDUR}/${PLOWMAX}"
         fi
     fi
+    ftxt="FUEL: ${FTNAME[$FTYPE]} LV${FUELLVL}"
+    if [ $SOLARCARS -eq 1 ] && [ $FTYPE -eq 1 ]; then
+        ftxt="${ftxt} +SUN"
+    fi
+    atxt="AMMO: ${AMMONAMES[$AMMOLVL]}"
+
+    goto 2 2
+    printf "%-76s" "${ptxt}   ${ftxt}   ${atxt}"
 }
 
 clear_zombies() {
@@ -286,10 +331,27 @@ draw_carriage() {
             ;;
         F)
             bar $FUEL $MAXFUEL
-            C0=$ART_F0
-            C1=" _[LV${FUELLVL}]_  "
+            case $FTYPE in
+                0) C0='  .oOOo.  '; C1=' _[COAL]_ ' ;;
+                1) C0=' [+]  [-] '; C1=' _BATTERY_' ;;
+                2) C0='  .-==-.  '; C1=' (DIESEL) ' ;;
+                3) C0='  \|/&\|/ '; C1=' [BIOFUEL]' ;;
+                4) C0='  _.--._  '; C1=' [NUCLEAR]' ;;
+            esac
             C2="|${BAR}|="
             C3=$ART_F3
+            ;;
+        S)
+            C0='  /#/#/#/ '
+            C1=' _[SOLAR]_'
+            if [ $FTYPE -ne 1 ]; then
+                C2='|  off  |='
+            elif [ $((FRAME % 4)) -lt 2 ]; then
+                C2='| *SUN* |='
+            else
+                C2='|  SUN  |='
+            fi
+            C3=$ART_M3
             ;;
     esac
     C3=${C3//W/$WHEEL}
@@ -404,8 +466,15 @@ kill_zombie() {
     SCRAP=$((SCRAP + gain))
     MSGTIMER=10
 
+    local bio=""
+    if [ $FTYPE -eq 3 ]; then
+        FUEL=$((FUEL + BIOKILL))
+        if [ $FUEL -gt $MAXFUEL ]; then FUEL=$MAXFUEL; fi
+        bio=" +$BIOKILL bio"
+    fi
+
     if [ "$how" = "gun" ]; then
-        MSG="BANG! ${ZNAME[$t]} down, +$gain scrap"
+        MSG="BANG! ${ZNAME[$t]} down, +$gain scrap$bio"
         if [ $t -eq 3 ]; then
             FUEL=$((FUEL + LOOTFUEL))
             if [ $FUEL -gt $MAXFUEL ]; then FUEL=$MAXFUEL; fi
@@ -413,10 +482,10 @@ kill_zombie() {
                 AMMO=$((AMMO + LOOTAMMO))
                 if [ $AMMO -gt $MAXAMMO ]; then AMMO=$MAXAMMO; fi
             fi
-            MSG="BANG! Looter dropped loot: +$gain scrap +$LOOTFUEL fuel"
+            MSG="BANG! Looter loot: +$gain scrap +$LOOTFUEL fuel$bio"
         fi
     else
-        MSG="SPLAT! ${ZNAME[$t]} +$gain scrap"
+        MSG="SPLAT! ${ZNAME[$t]} +$gain scrap$bio"
     fi
 }
 
@@ -460,13 +529,13 @@ fire_at_nearest() {
 
     AMMO=$((AMMO - 1))
 
-    if [ $((RANDOM % 4)) -eq 0 ]; then
+    if [ $((RANDOM % 100)) -lt ${MISSPCTS[$AMMOLVL]} ]; then
         MSG="miss! the zombie keeps coming"
         MSGTIMER=6
         return 0
     fi
 
-    ZHP[$TARGET]=$((${ZHP[$TARGET]} - 1))
+    ZHP[$TARGET]=$((${ZHP[$TARGET]} - ${GUNDMGS[$AMMOLVL]}))
     if [ ${ZHP[$TARGET]} -gt 0 ]; then
         MSG="hit! ${ZNAME[${ZT[$TARGET]}]} has ${ZHP[$TARGET]} hp left"
         MSGTIMER=8
@@ -500,6 +569,16 @@ shoot() {
     fi
 }
 
+printf -v D12 '%*s' 12 ''; D12=${D12// /-}
+printf -v D18 '%*s' 18 ''; D18=${D18// /-}
+printf -v D29 '%*s' 29 ''; D29=${D29// /-}
+printf -v D32 '%*s' 32 ''; D32=${D32// /-}
+D18E=${D18//-/=}
+
+recalc_maxfuel() {
+    MAXFUEL=$((${FTBASE[$FTYPE]} + 25 * FUELCARS + 25 * FUELLVL))
+}
+
 build_items() {
     if [ $FRONTLVL -ge $MAXFRONTLVL ]; then
         PLOWTEXT="Front: MAXED"
@@ -515,6 +594,16 @@ build_items() {
         PREPTEXT="Plow repair +${PLOWREPAIR} - ${PLOWREPPRICE} scrap"
     fi
 
+    REFTEXT="${FTREFNAME[$FTYPE]} +${FTREFAMT[$FTYPE]}${FTUNIT[$FTYPE]:+ ${FTUNIT[$FTYPE]}} - ${FTREFPRICE[$FTYPE]} scrap"
+
+    if [ $GUNS -eq 0 ]; then
+        RNDTEXT="Rounds: needs a gun"
+    elif [ $AMMOLVL -ge $MAXAMMOLVL ]; then
+        RNDTEXT="Rounds: ${AMMONAMES[$AMMOLVL]} - MAXED"
+    else
+        RNDTEXT="Rounds: ${AMMONAMES[$((AMMOLVL + 1))]} - ${AMMOUPPRICE} scrap"
+    fi
+
     if [ $GUNS -ge 1 ]; then
         GUNTEXT="Gun carriage - OWNED"
     else
@@ -528,9 +617,17 @@ build_items() {
     fi
 
     if [ $FUELCARS -ge 1 ]; then
-        FUELTEXT="Fuel carriage - OWNED"
+        FUELTEXT="Fuel type: ${FTNAME[$FTYPE]}  >"
     else
         FUELTEXT="Fuel carriage - ${FUELPRICE} scrap"
+    fi
+
+    if [ $SOLARCARS -ge 1 ]; then
+        SOLTEXT="Solar carriage - OWNED"
+    elif [ $FUELCARS -eq 0 ]; then
+        SOLTEXT="Solar carriage - locked"
+    else
+        SOLTEXT="Solar carriage - ${SOLARPRICE} scrap"
     fi
 
     if [ $FUELLVL -ge $MAXFUELLVL ]; then
@@ -540,56 +637,186 @@ build_items() {
     fi
 
     ITEMS=(
-        "Refuel +25 fuel - ${REFUELPRICE} scrap"
+        "$REFTEXT"
         "Repair +20 hp - ${REPAIRPRICE} scrap"
         "Ammo +10 - ${AMMOPRICE} scrap"
+        "$RNDTEXT"
         "$PLOWTEXT"
         "$PREPTEXT"
         "$GUNTEXT"
         "$AMMOTEXT"
         "$FUELTEXT"
+        "$SOLTEXT"
         "$UPTEXT"
         "Resume journey"
     )
 }
 
+set_help() {
+    case $CHOICE in
+        0) POPMSG="Adds ${FTREFAMT[$FTYPE]} to your ${FTNAME[$FTYPE]} tank" ;;
+        8)
+            if [ $FUELCARS -gt 0 ]; then
+                POPMSG="ENTER or l: pick a fuel type"
+            else
+                POPMSG="Unlocks fuel types, +25 tank"
+            fi
+            ;;
+        9)
+            if [ $FUELCARS -eq 0 ]; then
+                POPMSG="Needs the fuel carriage first"
+            else
+                POPMSG="${HELP[9]}"
+            fi
+            ;;
+        *) POPMSG="${HELP[$CHOICE]}" ;;
+    esac
+}
+
 draw_menu() {
     build_items
 
-    goto $MENUTOP 2
-    printf "+--- STATION SHOP ---------------+"
+    # keep the cursor inside the scroll window
+    if [ $CHOICE -lt $VIEW ]; then
+        VIEW=$CHOICE
+    fi
+    if [ $CHOICE -ge $((VIEW + VISIBLE)) ]; then
+        VIEW=$((CHOICE - VISIBLE + 1))
+    fi
 
-    for ((m=0; m<${#ITEMS[@]}; m++))
+    local up="---" dn="---"
+    if [ $VIEW -gt 0 ]; then up=" ^ "; fi
+    if [ $((VIEW + VISIBLE)) -lt ${#ITEMS[@]} ]; then dn=" v "; fi
+
+    goto $MENUTOP 2
+    printf '+--- STATION SHOP %s%s+' "$D12" "$up"
+
+    for ((m=0; m<VISIBLE; m++))
     do
+        local idx=$((VIEW + m))
         goto $((MENUTOP + 1 + m)) 2
-        if [ $m -eq $CHOICE ]; then
-            printf "| > %-28.28s |" "${ITEMS[$m]}"
+        if [ $idx -eq $CHOICE ]; then
+            printf "| > %-28.28s |" "${ITEMS[$idx]}"
         else
-            printf "|   %-28.28s |" "${ITEMS[$m]}"
+            printf "|   %-28.28s |" "${ITEMS[$idx]}"
         fi
     done
 
-    DIV=$((MENUTOP + 1 + ${#ITEMS[@]}))
+    DIV=$((MENUTOP + 1 + VISIBLE))
     goto $DIV 2
-    printf "+--------------------------------+"
+    printf '+%s%s+' "$D29" "$dn"
     goto $((DIV + 1)) 2
     printf "| %-30.30s |" "$POPMSG"
     goto $((DIV + 2)) 2
-    printf "+--------------------------------+"
+    printf '+%s+' "$D32"
 }
 
+# ---- fuel type side panel ----
+
+draw_panel() {
+    if [ $CHOICE -ne $IDX_FUEL ] || [ $FUELCARS -eq 0 ]; then
+        if [ $PANSHOWN -eq 1 ]; then
+            for ((pr=0; pr<=10; pr++))
+            do
+                goto $((MENUTOP + pr)) $PCOL
+                printf '%34s' ''
+            done
+            PANSHOWN=0
+        fi
+        return
+    fi
+    PANSHOWN=1
+
+    local hl=$FTYPE
+    if [ $FOCUS -eq 1 ]; then
+        hl=$PCHOICE
+    fi
+
+    goto $MENUTOP $PCOL
+    if [ $FOCUS -eq 1 ]; then
+        printf '+=== FUEL TYPE %s+' "$D18E"
+    else
+        printf '+--- FUEL TYPE %s+' "$D18"
+    fi
+
+    for ((t=0; t<5; t++))
+    do
+        local st mk="  "
+        if [ $t -eq $FTYPE ]; then
+            st="ACTIVE"
+        else
+            st="${FTPRICE[$t]} scrap"
+        fi
+        if [ $FOCUS -eq 1 ] && [ $t -eq $PCHOICE ]; then
+            mk="> "
+        fi
+        goto $((MENUTOP + 1 + t)) $PCOL
+        printf "| %s%-9s%-19s |" "$mk" "${FTNAME[$t]}" "$st"
+    done
+
+    local cap=$((${FTBASE[$hl]} + 25 * FUELCARS + 25 * FUELLVL))
+    local eff=${FTEFF[$hl]}
+    local info1
+    printf -v info1 "Tank %d   Efficiency %d.%dx" $cap $((eff / 10)) $((eff % 10))
+
+    goto $((MENUTOP + 6)) $PCOL
+    printf '+%s+' "$D32"
+    goto $((MENUTOP + 7)) $PCOL
+    printf "| %-30.30s |" "$info1"
+    goto $((MENUTOP + 8)) $PCOL
+    printf "| %-30.30s |" "${FTDESC[$hl]}"
+    goto $((MENUTOP + 9)) $PCOL
+    printf "| %-30.30s |" "$PANMSG"
+    goto $((MENUTOP + 10)) $PCOL
+    printf '+%s+' "$D32"
+}
+
+enter_panel() {
+    FOCUS=1
+    PCHOICE=$FTYPE
+    PCONF=-1
+    PANMSG=""
+    POPMSG="h=back  j/k=move  ENTER=pick"
+}
+
+panel_select() {
+    local t=$PCHOICE
+    if [ $t -eq $FTYPE ]; then
+        PANMSG="already running ${FTNAME[$t]}"
+        PCONF=-1
+    elif [ $PCONF -ne $t ]; then
+        if [ $SCRAP -lt ${FTPRICE[$t]} ]; then
+            PANMSG="not enough scrap..."
+            PCONF=-1
+        else
+            PCONF=$t
+            PANMSG="ENTER to confirm (tank -> 50%)"
+        fi
+    else
+        SCRAP=$((SCRAP - ${FTPRICE[$t]}))
+        FTYPE=$t
+        recalc_maxfuel
+        FUEL=$((MAXFUEL / 2))
+        PCONF=-1
+        PANMSG="now running on ${FTNAME[$t]}!"
+    fi
+}
+
+# ---- purchases ----
+
 buy_refuel() {
+    local amt=${FTREFAMT[$FTYPE]} price=${FTREFPRICE[$FTYPE]}
     if [ $FUEL -ge $MAXFUEL ]; then
-        POPMSG="tank is already full"
-    elif [ $SCRAP -lt $REFUELPRICE ]; then
+        POPMSG="already full"
+    elif [ $SCRAP -lt $price ]; then
         POPMSG="not enough scrap..."
     else
-        SCRAP=$((SCRAP - REFUELPRICE))
-        FUEL=$((FUEL + 25))
+        SCRAP=$((SCRAP - price))
+        FUEL=$((FUEL + amt))
         if [ $FUEL -gt $MAXFUEL ]; then
             FUEL=$MAXFUEL
         fi
-        POPMSG="refuelled!"
+        POPMSG="${FTDONE[$FTYPE]}"
     fi
 }
 
@@ -622,6 +849,23 @@ buy_ammo() {
             AMMO=$MAXAMMO
         fi
         POPMSG="ammo restocked!"
+    fi
+}
+
+buy_ammoup() {
+    if [ $GUNS -eq 0 ]; then
+        POPMSG="you need a gun carriage"
+    elif [ $AMMOLVL -ge $MAXAMMOLVL ]; then
+        POPMSG="rounds are maxed"
+    elif [ $SCRAP -lt $AMMOUPPRICE ]; then
+        POPMSG="not enough scrap..."
+    else
+        SCRAP=$((SCRAP - AMMOUPPRICE))
+        AMMOLVL=$((AMMOLVL + 1))
+        MAXAMMO=$((MAXAMMO + 10))
+        AMMO=$((AMMO + 10))
+        AMMOUPPRICE=$((AMMOUPPRICE + AMMOUPUP))
+        POPMSG="${AMMONAMES[$AMMOLVL]} rounds loaded!"
     fi
 }
 
@@ -660,19 +904,17 @@ buy_plowrepair() {
 buy_carriage() {
     TYPE=$1
 
-    if [ "$TYPE" = "G" ]; then
-        PRICE=$GUNPRICE
-        OWNED=$GUNS
-    elif [ "$TYPE" = "M" ]; then
-        PRICE=$AMMOCARPRICE
-        OWNED=$AMMOCARS
-    else
-        PRICE=$FUELPRICE
-        OWNED=$FUELCARS
-    fi
+    case "$TYPE" in
+        G) PRICE=$GUNPRICE;      OWNED=$GUNS ;;
+        M) PRICE=$AMMOCARPRICE;  OWNED=$AMMOCARS ;;
+        F) PRICE=$FUELPRICE;     OWNED=$FUELCARS ;;
+        S) PRICE=$SOLARPRICE;    OWNED=$SOLARCARS ;;
+    esac
 
     if [ $OWNED -ge 1 ]; then
         POPMSG="you already have one"
+    elif [ "$TYPE" = "S" ] && [ $FUELCARS -eq 0 ]; then
+        POPMSG="needs a fuel carriage first"
     elif [ $NCAR -ge $MAXCAR ]; then
         POPMSG="train is full ($MAXCAR max)"
     elif [ $SCRAP -lt $PRICE ]; then
@@ -683,22 +925,30 @@ buy_carriage() {
         NCAR=$((NCAR + 1))
         BASEX=$((2 + NCAR * CARW))
 
-        if [ "$TYPE" = "G" ]; then
-            GUNS=1
-            MAXAMMO=$((MAXAMMO + 10))
-            AMMO=$((AMMO + 10))
-            POPMSG="gun added! it fires itself"
-        elif [ "$TYPE" = "M" ]; then
-            AMMOCARS=1
-            MAXAMMO=$((MAXAMMO + 20))
-            AMMO=$((AMMO + 20))
-            POPMSG="ammo carriage! filled free"
-        else
-            FUELCARS=1
-            MAXFUEL=$((MAXFUEL + 25))
-            FUEL=$((FUEL + 25))
-            POPMSG="fuel carriage! filled free"
-        fi
+        case "$TYPE" in
+            G)
+                GUNS=1
+                MAXAMMO=$((MAXAMMO + 10))
+                AMMO=$((AMMO + 10))
+                POPMSG="gun added! it fires itself"
+                ;;
+            M)
+                AMMOCARS=1
+                MAXAMMO=$((MAXAMMO + 20))
+                AMMO=$((AMMO + 20))
+                POPMSG="ammo carriage! filled free"
+                ;;
+            F)
+                FUELCARS=1
+                recalc_maxfuel
+                FUEL=$((FUEL + 25))
+                POPMSG="fuel carriage! fuel types open"
+                ;;
+            S)
+                SOLARCARS=1
+                POPMSG="solar panel! charges battery"
+                ;;
+        esac
     fi
 }
 
@@ -712,7 +962,7 @@ buy_fuelup() {
     else
         SCRAP=$((SCRAP - FUELUPPRICE))
         FUELLVL=$((FUELLVL + 1))
-        MAXFUEL=$((MAXFUEL + 25))
+        recalc_maxfuel
         FUEL=$((FUEL + 25))
         FUELUPPRICE=$((FUELUPPRICE + FUELUPUP))
         POPMSG="fuel carriage is now LV$FUELLVL!"
@@ -721,12 +971,26 @@ buy_fuelup() {
 
 shop() {
     CHOICE=0
-    POPMSG="${HELP[0]}"
+    VIEW=0
+    FOCUS=0
+    PCHOICE=$FTYPE
+    PCONF=-1
+    PANMSG=""
+    PANSHOWN=0
+
+    build_items
+    local n=${#ITEMS[@]}
+    VISIBLE=$(( $(tput lines) - MENUTOP - 4 ))
+    if [ $VISIBLE -gt $n ]; then VISIBLE=$n; fi
+    if [ $VISIBLE -lt 5 ]; then VISIBLE=5; fi
+
+    set_help
 
     while read -rsn1 -t 0.01 JUNK; do :; done
 
     draw_stats
     draw_menu
+    draw_panel
 
     while true
     do
@@ -736,43 +1000,81 @@ shop() {
             KEY="$KEY$REST"
         fi
 
-        case "$KEY" in
-            k|h|$'\e[A'|$'\e[D')
-                CHOICE=$((CHOICE - 1))
-                if [ $CHOICE -lt 0 ]; then
-                    CHOICE=$((${#HELP[@]} - 1))
-                fi
-                POPMSG="${HELP[$CHOICE]}"
-                ;;
-            j|l|$'\e[B'|$'\e[C')
-                CHOICE=$((CHOICE + 1))
-                if [ $CHOICE -ge ${#HELP[@]} ]; then
-                    CHOICE=0
-                fi
-                POPMSG="${HELP[$CHOICE]}"
-                ;;
-            ""|" ")
-                case $CHOICE in
-                    0) buy_refuel ;;
-                    1) buy_repair ;;
-                    2) buy_ammo ;;
-                    3) buy_plow ;;
-                    4) buy_plowrepair ;;
-                    5) buy_carriage G ;;
-                    6) buy_carriage M ;;
-                    7) buy_carriage F ;;
-                    8) buy_fuelup ;;
-                    9) break ;;
-                esac
-                ;;
-        esac
+        if [ $FOCUS -eq 1 ]; then
+            # ---- fuel type panel has focus ----
+            case "$KEY" in
+                k|$'\e[A')
+                    PCHOICE=$(( (PCHOICE + 4) % 5 ))
+                    PCONF=-1
+                    PANMSG=""
+                    ;;
+                j|$'\e[B')
+                    PCHOICE=$(( (PCHOICE + 1) % 5 ))
+                    PCONF=-1
+                    PANMSG=""
+                    ;;
+                h|$'\e[D'|$'\e')
+                    FOCUS=0
+                    PCONF=-1
+                    PANMSG=""
+                    set_help
+                    ;;
+                ""|" ")
+                    panel_select
+                    ;;
+            esac
+        else
+            # ---- main shop menu has focus ----
+            case "$KEY" in
+                k|$'\e[A')
+                    CHOICE=$(( (CHOICE + n - 1) % n ))
+                    set_help
+                    ;;
+                j|$'\e[B')
+                    CHOICE=$(( (CHOICE + 1) % n ))
+                    set_help
+                    ;;
+                l|$'\e[C')
+                    if [ $CHOICE -eq $IDX_FUEL ] && [ $FUELCARS -gt 0 ]; then
+                        enter_panel
+                    fi
+                    ;;
+                ""|" ")
+                    case $CHOICE in
+                        0) buy_refuel ;;
+                        1) buy_repair ;;
+                        2) buy_ammo ;;
+                        3) buy_ammoup ;;
+                        4) buy_plow ;;
+                        5) buy_plowrepair ;;
+                        6) buy_carriage G ;;
+                        7) buy_carriage M ;;
+                        8)
+                            if [ $FUELCARS -gt 0 ]; then
+                                enter_panel
+                            else
+                                buy_carriage F
+                            fi
+                            ;;
+                        9) buy_carriage S ;;
+                        10) buy_fuelup ;;
+                        11) break ;;
+                    esac
+                    ;;
+            esac
+        fi
 
         render_scene
         draw_stats
         draw_menu
+        draw_panel
     done
 
-    for ((r=MENUTOP; r<=MENUTOP+13; r++))
+    local last=$((MENUTOP + 1 + VISIBLE + 2))
+    if [ $last -lt $((MENUTOP + 10)) ]; then
+        last=$((MENUTOP + 10))
+    fi
+    for ((r=MENUTOP; r<=last; r++))
     do
         goto $r 0
         printf '\033[K'
@@ -984,9 +1286,17 @@ do
         fi
     fi
 
-    BURN=$((10 - NCAR + FUELLVL))
+    BURN=$(( (10 - NCAR + FUELLVL) * ${FTEFF[$FTYPE]} / 10 ))
+    if [ $BURN -lt 1 ]; then
+        BURN=1
+    fi
     if [ "$STATE" != "shop" ] && [ $((FRAME % BURN)) -eq 0 ]; then
         FUEL=$((FUEL - 1))
+    fi
+
+    # solar carriage charges the battery while driving
+    if [ $SOLARCARS -eq 1 ] && [ $FTYPE -eq 1 ] && [ "$STATE" != "shop" ] && [ $FUEL -lt $MAXFUEL ] && [ $((FRAME % SOLAREVERY)) -eq 0 ]; then
+        FUEL=$((FUEL + 1))
     fi
 
     draw_stats
