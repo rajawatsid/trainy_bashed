@@ -34,8 +34,15 @@ SCRAP=0
 KILLS=0
 DISTANCE=0
 
-SCRAPKILL=4
-ZDAMAGE=6
+# zombie types: 0 Walker, 1 Runner, 2 Brute, 3 Looter
+ZNAME=("Walker" "Runner" "Brute" "Looter")
+ZSPD=(2 3 1 2)        # columns moved per frame
+ZHPMAX=(1 1 3 2)      # hits needed to kill with a gun (ramming kills anything)
+ZSCRAP=(4 6 15 10)    # scrap reward
+ZDMGT=(6 5 12 4)      # health damage if it hurts the train
+ZWEAR=(1 1 6 2)       # durability the plow loses when it rams one
+LOOTFUEL=5            # looter drops this much fuel when SHOT
+LOOTAMMO=3            # ...and this much ammo
 
 REFUELPRICE=10
 REPAIRPRICE=10
@@ -47,6 +54,13 @@ FUELUPPRICE=40
 FUELUPUP=30
 PLOWPRICE=30
 PLOWUP=30
+PLOWREPPRICE=8
+PLOWREPAIR=20
+
+# plow durability per tier (index = plow level)
+PLOWMAXS=(0 30 60 100)
+PLOWDUR=0
+PLOWMAX=0
 
 FUELLVL=0
 MAXFUELLVL=3
@@ -105,6 +119,8 @@ for ((z=0; z<MAXZ; z++))
 do
     ZALIVE[$z]=0
     ZX[$z]=0
+    ZT[$z]=0
+    ZHP[$z]=0
 done
 
 STW=36
@@ -120,7 +136,8 @@ HELP=(
     "Fills the tank by 25"
     "Heals 20 health"
     "10 bullets for the guns"
-    "Plow on the front: less damage"
+    "New plow tier, full durability"
+    "Restores 20 plow durability"
     "Auto-shoots zombies (+SPACE)"
     "+20 ammo storage, comes filled"
     "+25 max fuel, filled free"
@@ -212,6 +229,18 @@ draw_station() {
 draw_stats() {
     goto 0 0
     printf "HEALTH: %-4s FUEL: %-8s AMMO: %-7s SCRAP: %-6s KILLS: %-4s DIST: %-6s" "$HEALTH" "$FUEL/$MAXFUEL" "$AMMO/$MAXAMMO" "$SCRAP" "$KILLS" "$DISTANCE"
+
+    goto 2 2
+    if [ $FRONTLVL -eq 0 ]; then
+        printf "%-60s" "PLOW: none (buy one at a station)"
+    else
+        bar $PLOWDUR $PLOWMAX
+        if [ $PLOWDUR -le 0 ]; then
+            printf "%-60s" "PLOW: [${BAR}] 0/${PLOWMAX} BROKEN - repair it!"
+        else
+            printf "%-60s" "PLOW: [${BAR}] ${PLOWDUR}/${PLOWMAX} ${PLOWNAMES[$FRONTLVL]}"
+        fi
+    fi
 }
 
 clear_zombies() {
@@ -272,8 +301,14 @@ draw_carriage() {
 }
 
 draw_plow() {
-    case $FRONTLVL in
+    local LV=$FRONTLVL
+    if [ $LV -gt 0 ] && [ $PLOWDUR -le 0 ]; then
+        LV=9
+    fi
+
+    case $LV in
         0) P1='    '; P2='    '; P3='    ' ;;
+        9) P1='    '; P2='  . '; P3=' ,x ' ;;
         1) P1='    '; P2=' /| '; P3='/_| ' ;;
         2) P1=' __ '; P2='/##|'; P3='/##|' ;;
         3) P1='_/\_'; P2='|##>'; P3='\##>' ;;
@@ -333,6 +368,58 @@ erase_tracer() {
     TRACEON=0
 }
 
+zsprite() {
+    case ${ZT[$1]} in
+        0) ZS="Z" ;;
+        1) ZS="R" ;;
+        2) ZS="[${ZHP[$1]}]" ;;
+        3) if [ ${ZHP[$1]} -ge 2 ]; then ZS='$$'; else ZS='$'; fi ;;
+    esac
+}
+
+pick_type() {
+    local r=$((RANDOM % 100))
+    if [ $DISTANCE -lt 100 ]; then
+        NEWT=0
+    elif [ $DISTANCE -lt 250 ]; then
+        if [ $r -lt 70 ]; then NEWT=0
+        elif [ $r -lt 90 ]; then NEWT=1
+        else NEWT=3; fi
+    else
+        if [ $r -lt 45 ]; then NEWT=0
+        elif [ $r -lt 70 ]; then NEWT=1
+        elif [ $r -lt 85 ]; then NEWT=2
+        else NEWT=3; fi
+    fi
+}
+
+# kill_zombie <slot> <gun|ram>: scores the kill and sets MSG
+kill_zombie() {
+    local zk=$1 how=$2
+    local t=${ZT[$zk]}
+    local gain=${ZSCRAP[$t]}
+
+    ZALIVE[$zk]=0
+    KILLS=$((KILLS + 1))
+    SCRAP=$((SCRAP + gain))
+    MSGTIMER=10
+
+    if [ "$how" = "gun" ]; then
+        MSG="BANG! ${ZNAME[$t]} down, +$gain scrap"
+        if [ $t -eq 3 ]; then
+            FUEL=$((FUEL + LOOTFUEL))
+            if [ $FUEL -gt $MAXFUEL ]; then FUEL=$MAXFUEL; fi
+            if [ $MAXAMMO -gt 0 ]; then
+                AMMO=$((AMMO + LOOTAMMO))
+                if [ $AMMO -gt $MAXAMMO ]; then AMMO=$MAXAMMO; fi
+            fi
+            MSG="BANG! Looter dropped loot: +$gain scrap +$LOOTFUEL fuel"
+        fi
+    else
+        MSG="SPLAT! ${ZNAME[$t]} +$gain scrap"
+    fi
+}
+
 fire_at_nearest() {
     RANGE=$1
     FRONTX=$((TX + 21))
@@ -379,13 +466,16 @@ fire_at_nearest() {
         return 0
     fi
 
+    ZHP[$TARGET]=$((${ZHP[$TARGET]} - 1))
+    if [ ${ZHP[$TARGET]} -gt 0 ]; then
+        MSG="hit! ${ZNAME[${ZT[$TARGET]}]} has ${ZHP[$TARGET]} hp left"
+        MSGTIMER=8
+        return 0
+    fi
+
     goto 9 $TZX
-    echo -n "   "
-    ZALIVE[$TARGET]=0
-    KILLS=$((KILLS + 1))
-    SCRAP=$((SCRAP + SCRAPKILL))
-    MSG="BANG! +$SCRAPKILL scrap"
-    MSGTIMER=10
+    echo -n "     "
+    kill_zombie $TARGET gun
     return 0
 }
 
@@ -417,6 +507,14 @@ build_items() {
         PLOWTEXT="Front: ${PLOWNAMES[$((FRONTLVL + 1))]} - ${PLOWPRICE} scrap"
     fi
 
+    if [ $FRONTLVL -eq 0 ]; then
+        PREPTEXT="Plow repair - no plow"
+    elif [ $PLOWDUR -ge $PLOWMAX ]; then
+        PREPTEXT="Plow repair - not needed"
+    else
+        PREPTEXT="Plow repair +${PLOWREPAIR} - ${PLOWREPPRICE} scrap"
+    fi
+
     if [ $GUNS -ge 1 ]; then
         GUNTEXT="Gun carriage - OWNED"
     else
@@ -446,6 +544,7 @@ build_items() {
         "Repair +20 hp - ${REPAIRPRICE} scrap"
         "Ammo +10 - ${AMMOPRICE} scrap"
         "$PLOWTEXT"
+        "$PREPTEXT"
         "$GUNTEXT"
         "$AMMOTEXT"
         "$FUELTEXT"
@@ -535,7 +634,26 @@ buy_plow() {
         SCRAP=$((SCRAP - PLOWPRICE))
         FRONTLVL=$((FRONTLVL + 1))
         PLOWPRICE=$((PLOWPRICE + PLOWUP))
+        PLOWMAX=${PLOWMAXS[$FRONTLVL]}
+        PLOWDUR=$PLOWMAX
         POPMSG="${PLOWNAMES[$FRONTLVL]} fitted!"
+    fi
+}
+
+buy_plowrepair() {
+    if [ $FRONTLVL -eq 0 ]; then
+        POPMSG="you have no plow"
+    elif [ $PLOWDUR -ge $PLOWMAX ]; then
+        POPMSG="plow is already fine"
+    elif [ $SCRAP -lt $PLOWREPPRICE ]; then
+        POPMSG="not enough scrap..."
+    else
+        SCRAP=$((SCRAP - PLOWREPPRICE))
+        PLOWDUR=$((PLOWDUR + PLOWREPAIR))
+        if [ $PLOWDUR -gt $PLOWMAX ]; then
+            PLOWDUR=$PLOWMAX
+        fi
+        POPMSG="plow repaired!"
     fi
 }
 
@@ -639,11 +757,12 @@ shop() {
                     1) buy_repair ;;
                     2) buy_ammo ;;
                     3) buy_plow ;;
-                    4) buy_carriage G ;;
-                    5) buy_carriage M ;;
-                    6) buy_carriage F ;;
-                    7) buy_fuelup ;;
-                    8) break ;;
+                    4) buy_plowrepair ;;
+                    5) buy_carriage G ;;
+                    6) buy_carriage M ;;
+                    7) buy_carriage F ;;
+                    8) buy_fuelup ;;
+                    9) break ;;
                 esac
                 ;;
         esac
@@ -653,7 +772,7 @@ shop() {
         draw_menu
     done
 
-    for ((r=MENUTOP; r<=MENUTOP+12; r++))
+    for ((r=MENUTOP; r<=MENUTOP+13; r++))
     do
         goto $r 0
         printf '\033[K'
@@ -793,7 +912,10 @@ do
         for ((z=0; z<MAXZ; z++))
         do
             if [ ${ZALIVE[$z]} -eq 0 ]; then
+                pick_type
                 ZALIVE[$z]=1
+                ZT[$z]=$NEWT
+                ZHP[$z]=${ZHPMAX[$NEWT]}
                 ZX[$z]=$((WIDTH - 4))
                 LASTSPAWN=$FRAME
                 break
@@ -806,28 +928,37 @@ do
     for ((z=0; z<MAXZ; z++))
     do
         if [ ${ZALIVE[$z]} -eq 1 ]; then
-            ZX[$z]=$((${ZX[$z]} - 2))
+            ZX[$z]=$((${ZX[$z]} - ${ZSPD[${ZT[$z]}]}))
 
-            goto 9 ${ZX[$z]}
-            echo -n "Z  "
-
-            if [ ${ZX[$z]} -le $FRONT ]; then
+            if [ ${ZX[$z]} -gt $FRONT ]; then
+                zsprite $z
                 goto 9 ${ZX[$z]}
-                echo -n "   "
+                echo -n "$ZS"
+            else
+                T=${ZT[$z]}
+                EFF=0
+                if [ $PLOWDUR -gt 0 ]; then
+                    EFF=$FRONTLVL
+                fi
 
-                ZALIVE[$z]=0
-                KILLS=$((KILLS + 1))
-                SCRAP=$((SCRAP + SCRAPKILL))
-                MSG="SPLAT! +$SCRAPKILL scrap"
-                MSGTIMER=10
+                kill_zombie $z ram
 
-                if [ $((RANDOM % (4 + FRONTLVL))) -eq 0 ]; then
-                    DMG=$((ZDAMAGE - 2 * FRONTLVL))
+                if [ $((RANDOM % (4 + EFF))) -eq 0 ]; then
+                    DMG=$((ZDMGT[T] - 2 * EFF))
                     if [ $DMG -lt 1 ]; then
                         DMG=1
                     fi
                     HEALTH=$((HEALTH - DMG))
-                    MSG="SPLAT! +$SCRAPKILL scrap ... ouch! -$DMG health"
+                    MSG="$MSG ... ouch! -$DMG health"
+                fi
+
+                if [ $EFF -gt 0 ]; then
+                    PLOWDUR=$((PLOWDUR - ZWEAR[T]))
+                    if [ $PLOWDUR -le 0 ]; then
+                        PLOWDUR=0
+                        MSG="$MSG - PLOW BROKE!"
+                        MSGTIMER=16
+                    fi
                 fi
             fi
         fi
@@ -845,7 +976,7 @@ do
     fi
 
     goto 1 2
-    printf "%-45s" "$MSG"
+    printf "%-70s" "$MSG"
     if [ $MSGTIMER -gt 0 ]; then
         MSGTIMER=$((MSGTIMER - 1))
         if [ $MSGTIMER -eq 0 ]; then
