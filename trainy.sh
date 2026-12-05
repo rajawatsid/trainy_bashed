@@ -14,7 +14,12 @@ clear
 tput civis
 stty -echo
 
+goto() {
+    printf '\033[%d;%dH' $(($1 + 1)) $(($2 + 1))
+}
+
 SPEED=0.1
+DELAY=$SPEED
 FRAME=0
 SCROLL=0
 WIDTH=$(tput cols)
@@ -30,40 +35,69 @@ KILLS=0
 DISTANCE=0
 
 SCRAPKILL=4
-ZDAMAGE=5
+ZDAMAGE=6
 
 REFUELPRICE=10
 REPAIRPRICE=10
 AMMOPRICE=5
-ARMORPRICE=30
 GUNPRICE=40
+AMMOCARPRICE=35
 FUELPRICE=30
-PRICEUP=20
+FUELUPPRICE=40
+FUELUPUP=30
+PLOWPRICE=30
+PLOWUP=30
+
+FUELLVL=0
+MAXFUELLVL=3
+FRONTLVL=0
+MAXFRONTLVL=3
+PLOWNAMES=("" "Snow plow" "Steel plow" "Spike ram")
+
+GUNRANGE=40
+GUNCD=0
+TRACEON=0
+TRACEX=0
+TRACELEN=0
+
+# engine design: every line must be exactly 17 characters wide
+# W in the wheel line becomes the spinning wheel (+ / x)
+ENG_SMOKE_A="           o     "
+ENG_SMOKE_B="          Oo     "
+ENG_1="  ______  _|_    "
+ENG_2=" |[][] |___|___|>"
+ENG_3=" |_(W)-(W)-(W)_| "
 
 # carriage designs: every line must be exactly 10 characters wide
-# W in the wheel line becomes the spinning wheel (+ / x)
-ART_A1=" ________ "
-ART_A2="|##ARMOR#|"
-ART_A3="|_(W)(W)_|"
+ART_G0="     [===>"
+ART_G1=" _______  "
+ART_G2="|  GUN  |="
+ART_G3="|(W)_(W)|="
 
-ART_G1="   _[]=== "
-ART_G2="|  GUN   |"
-ART_G3="|_(W)(W)_|"
+ART_M0="          "
+ART_M3="|(W)_(W)|="
 
-ART_F1=" (-FUEL-) "
-ART_F3="|_(W)(W)_|"
+ART_F0="          "
+ART_F3="|(W)_(W)|="
 
 CARS=()
 NCAR=0
 MAXCAR=3
 CARW=10
-ARMORS=0
 GUNS=0
+AMMOCARS=0
+FUELCARS=0
 
 STATE="drive"
 TX=2
 BASEX=2
 MINSTOP=$((2 + MAXCAR * CARW))
+STOPX=0
+REMAIN=0
+BRAKING=0
+SPARKON=0
+LEAVET=0
+SPARKCH=("*" "'" "." "+" "\`")
 
 MAXZ=5
 LASTSPAWN=0
@@ -86,13 +120,16 @@ HELP=(
     "Fills the tank by 25"
     "Heals 20 health"
     "10 bullets for the guns"
-    "Zombie hits hurt 2 less"
-    "Lets you shoot with SPACE"
-    "+25 max fuel, comes filled free"
+    "Plow on the front: less damage"
+    "Auto-shoots zombies (+SPACE)"
+    "+20 ammo storage, comes filled"
+    "+25 max fuel, filled free"
+    "+25 tank, slower burn (max 3)"
     "Leave the station"
 )
 CHOICE=0
 POPMSG=""
+MENUTOP=11
 
 TRACK=""
 for ((i=0; i<100; i++))
@@ -113,23 +150,36 @@ draw_clipped() {
     AVAIL=$((WIDTH - 1 - COL))
     if [ $AVAIL -gt 0 ]; then
         TEXT=${TEXT:0:$AVAIL}
-        tput cup $ROW $COL
+        goto $ROW $COL
         echo -n "$TEXT"
     fi
 }
 
 draw_stats() {
-    tput cup 0 0
-    printf "HEALTH: %-4s FUEL: %-8s AMMO: %-4s SCRAP: %-6s KILLS: %-4s DIST: %-6s" "$HEALTH" "$FUEL/$MAXFUEL" "$AMMO" "$SCRAP" "$KILLS" "$DISTANCE"
+    goto 0 0
+    printf "HEALTH: %-4s FUEL: %-8s AMMO: %-7s SCRAP: %-6s KILLS: %-4s DIST: %-6s" "$HEALTH" "$FUEL/$MAXFUEL" "$AMMO/$MAXAMMO" "$SCRAP" "$KILLS" "$DISTANCE"
 }
 
 clear_zombies() {
     for ((z=0; z<MAXZ; z++))
     do
         if [ ${ZALIVE[$z]} -eq 1 ]; then
-            tput cup 9 ${ZX[$z]}
+            goto 9 ${ZX[$z]}
             echo -n "   "
             ZALIVE[$z]=0
+        fi
+    done
+}
+
+bar() {
+    BAR=""
+    FILLED=$(( ($1 * 7 + $2 - 1) / $2 ))
+    for ((b=0; b<7; b++))
+    do
+        if [ $b -lt $FILLED ]; then
+            BAR="${BAR}#"
+        else
+            BAR="${BAR}-"
         fi
     done
 }
@@ -138,58 +188,153 @@ draw_carriage() {
     CX=$1
 
     case "$2" in
-        A)
-            C1=$ART_A1
-            C2=$ART_A2
-            C3=$ART_A3
-            ;;
         G)
+            C0=$ART_G0
             C1=$ART_G1
             C2=$ART_G2
             C3=$ART_G3
             ;;
+        M)
+            bar $AMMO $MAXAMMO
+            C0=$ART_M0
+            C1=" _[AMMO]_ "
+            C2="|${BAR}|="
+            C3=$ART_M3
+            ;;
         F)
-            FILLED=$(( (FUEL * 8 + MAXFUEL - 1) / MAXFUEL ))
-            BAR=""
-            for ((b=0; b<8; b++))
-            do
-                if [ $b -lt $FILLED ]; then
-                    BAR="${BAR}#"
-                else
-                    BAR="${BAR}-"
-                fi
-            done
-            C1=$ART_F1
-            C2="|${BAR}|"
+            bar $FUEL $MAXFUEL
+            C0=$ART_F0
+            C1=" _[LV${FUELLVL}]_  "
+            C2="|${BAR}|="
             C3=$ART_F3
             ;;
     esac
     C3=${C3//W/$WHEEL}
 
-    tput cup 7 $((CX - 1))
+    goto 6 $((CX - 1))
+    echo " $C0"
+    goto 7 $((CX - 1))
     echo " $C1"
-    tput cup 8 $((CX - 1))
+    goto 8 $((CX - 1))
     echo " $C2"
-    tput cup 9 $((CX - 1))
+    goto 9 $((CX - 1))
     echo " $C3"
 }
 
-draw_train() {
-    LINE1='   _____       '
-    LINE2=' _|   []|__||   '
-    LINE3="|_{${WHEEL}}----{${WHEEL}}_\\ "
+draw_plow() {
+    case $FRONTLVL in
+        0) P1='    '; P2='    '; P3='    ' ;;
+        1) P1='    '; P2=' /| '; P3='/_| ' ;;
+        2) P1=' __ '; P2='/##|'; P3='/##|' ;;
+        3) P1='_/\_'; P2='|##>'; P3='\##>' ;;
+    esac
 
-    tput cup 7 $((TX - 1))
-    echo " $LINE1 "
-    tput cup 8 $((TX - 1))
-    echo " $LINE2 "
-    tput cup 9 $((TX - 1))
-    echo " $LINE3 "
+    goto 7 $((TX + 17))
+    printf '%s ' "$P1"
+    goto 8 $((TX + 17))
+    printf '%s ' "$P2"
+    goto 9 $((TX + 17))
+    printf '%s ' "$P3"
+}
+
+draw_train() {
+    if [ $((FRAME % 4)) -lt 2 ]; then
+        SMOKE=$ENG_SMOKE_A
+    else
+        SMOKE=$ENG_SMOKE_B
+    fi
+    E3=${ENG_3//W/$WHEEL}
+
+    goto 6 $((TX - 1))
+    echo " $SMOKE "
+    goto 7 $((TX - 1))
+    echo " $ENG_1 "
+    goto 8 $((TX - 1))
+    echo " $ENG_2 "
+    goto 9 $((TX - 1))
+    echo " $E3 "
+
+    draw_plow
 
     for ((c=0; c<NCAR; c++))
     do
         draw_carriage $((TX - CARW * (c + 1))) "${CARS[$c]}"
     done
+}
+
+draw_sparks() {
+    for X in "$@"
+    do
+        goto 10 $X
+        printf '%s' "${SPARKCH[$((RANDOM % 5))]}"
+        goto 11 $((X + RANDOM % 3 - 1))
+        printf '%s' "${SPARKCH[$((RANDOM % 5))]}"
+    done
+}
+
+erase_tracer() {
+    if [ $TRACELEN -gt 0 ]; then
+        goto 8 $TRACEX
+        printf '%*s' $TRACELEN ''
+    fi
+    TRACELEN=0
+    TRACEON=0
+}
+
+fire_at_nearest() {
+    RANGE=$1
+    FRONTX=$((TX + 21))
+
+    TARGET=-1
+    for ((z=0; z<MAXZ; z++))
+    do
+        if [ ${ZALIVE[$z]} -eq 1 ]; then
+            if [ $TARGET -eq -1 ] || [ ${ZX[$z]} -lt ${ZX[$TARGET]} ]; then
+                TARGET=$z
+            fi
+        fi
+    done
+
+    if [ $TARGET -eq -1 ]; then
+        return 1
+    fi
+
+    TZX=${ZX[$TARGET]}
+    if [ $RANGE -gt 0 ] && [ $((TZX - FRONTX)) -gt $RANGE ]; then
+        return 1
+    fi
+
+    erase_tracer
+    TRX=$((FRONTX + 1))
+    TRLEN=$((TZX - TRX))
+    if [ $((TRX + TRLEN)) -gt $((WIDTH - 1)) ]; then
+        TRLEN=$((WIDTH - 1 - TRX))
+    fi
+    if [ $TRLEN -gt 0 ]; then
+        printf -v LINE '%*s' $TRLEN ''
+        goto 8 $TRX
+        printf '%s' "${LINE// /-}"
+        TRACEX=$TRX
+        TRACELEN=$TRLEN
+        TRACEON=2
+    fi
+
+    AMMO=$((AMMO - 1))
+
+    if [ $((RANDOM % 4)) -eq 0 ]; then
+        MSG="miss! the zombie keeps coming"
+        MSGTIMER=6
+        return 0
+    fi
+
+    goto 9 $TZX
+    echo -n "   "
+    ZALIVE[$TARGET]=0
+    KILLS=$((KILLS + 1))
+    SCRAP=$((SCRAP + SCRAPKILL))
+    MSG="BANG! +$SCRAPKILL scrap"
+    MSGTIMER=10
+    return 0
 }
 
 shoot() {
@@ -205,40 +350,54 @@ shoot() {
         return
     fi
 
-    TARGET=-1
-    for ((z=0; z<MAXZ; z++))
-    do
-        if [ ${ZALIVE[$z]} -eq 1 ]; then
-            if [ $TARGET -eq -1 ] || [ ${ZX[$z]} -lt ${ZX[$TARGET]} ]; then
-                TARGET=$z
-            fi
-        fi
-    done
-
-    if [ $TARGET -eq -1 ]; then
+    if fire_at_nearest 0; then
+        GUNCD=6
+    else
         MSG="nothing to shoot at"
         MSGTIMER=10
-        return
     fi
-
-    tput cup 9 ${ZX[$TARGET]}
-    echo -n "   "
-    ZALIVE[$TARGET]=0
-    AMMO=$((AMMO - 1))
-    KILLS=$((KILLS + 1))
-    SCRAP=$((SCRAP + SCRAPKILL))
-    MSG="BANG! +$SCRAPKILL scrap"
-    MSGTIMER=10
 }
 
 build_items() {
+    if [ $FRONTLVL -ge $MAXFRONTLVL ]; then
+        PLOWTEXT="Front: MAXED"
+    else
+        PLOWTEXT="Front: ${PLOWNAMES[$((FRONTLVL + 1))]} - ${PLOWPRICE} scrap"
+    fi
+
+    if [ $GUNS -ge 1 ]; then
+        GUNTEXT="Gun carriage - OWNED"
+    else
+        GUNTEXT="Gun carriage - ${GUNPRICE} scrap"
+    fi
+
+    if [ $AMMOCARS -ge 1 ]; then
+        AMMOTEXT="Ammo carriage - OWNED"
+    else
+        AMMOTEXT="Ammo carriage - ${AMMOCARPRICE} scrap"
+    fi
+
+    if [ $FUELCARS -ge 1 ]; then
+        FUELTEXT="Fuel carriage - OWNED"
+    else
+        FUELTEXT="Fuel carriage - ${FUELPRICE} scrap"
+    fi
+
+    if [ $FUELLVL -ge $MAXFUELLVL ]; then
+        UPTEXT="Fuel upgrade - MAXED"
+    else
+        UPTEXT="Fuel upgrade LV$((FUELLVL + 1)) - ${FUELUPPRICE} scrap"
+    fi
+
     ITEMS=(
-        "Refuel (+25 fuel) - ${REFUELPRICE} scrap"
-        "Repair (+20 hp) - ${REPAIRPRICE} scrap"
-        "Ammo (+10) - ${AMMOPRICE} scrap"
-        "Armor carriage - ${ARMORPRICE} scrap"
-        "Gun carriage - ${GUNPRICE} scrap"
-        "Fuel carriage - ${FUELPRICE} scrap"
+        "Refuel +25 fuel - ${REFUELPRICE} scrap"
+        "Repair +20 hp - ${REPAIRPRICE} scrap"
+        "Ammo +10 - ${AMMOPRICE} scrap"
+        "$PLOWTEXT"
+        "$GUNTEXT"
+        "$AMMOTEXT"
+        "$FUELTEXT"
+        "$UPTEXT"
         "Resume journey"
     )
 }
@@ -246,27 +405,25 @@ build_items() {
 draw_menu() {
     build_items
 
-    tput cup 12 2
-    printf "+--------------------------------+"
-    tput cup 13 2
-    printf "| %-30s |" "STATION SHOP"
+    goto $MENUTOP 2
+    printf "+--- STATION SHOP ---------------+"
 
     for ((m=0; m<${#ITEMS[@]}; m++))
     do
-        tput cup $((14 + m)) 2
+        goto $((MENUTOP + 1 + m)) 2
         if [ $m -eq $CHOICE ]; then
-            printf "| > %-28s |" "${ITEMS[$m]}"
+            printf "| > %-28.28s |" "${ITEMS[$m]}"
         else
-            printf "|   %-28s |" "${ITEMS[$m]}"
+            printf "|   %-28.28s |" "${ITEMS[$m]}"
         fi
     done
 
-    DIV=$((14 + ${#ITEMS[@]}))
-    tput cup $DIV 2
+    DIV=$((MENUTOP + 1 + ${#ITEMS[@]}))
+    goto $DIV 2
     printf "+--------------------------------+"
-    tput cup $((DIV + 1)) 2
-    printf "| %-30s |" "$POPMSG"
-    tput cup $((DIV + 2)) 2
+    goto $((DIV + 1)) 2
+    printf "| %-30.30s |" "$POPMSG"
+    goto $((DIV + 2)) 2
     printf "+--------------------------------+"
 }
 
@@ -317,18 +474,36 @@ buy_ammo() {
     fi
 }
 
+buy_plow() {
+    if [ $FRONTLVL -ge $MAXFRONTLVL ]; then
+        POPMSG="front is maxed"
+    elif [ $SCRAP -lt $PLOWPRICE ]; then
+        POPMSG="not enough scrap..."
+    else
+        SCRAP=$((SCRAP - PLOWPRICE))
+        FRONTLVL=$((FRONTLVL + 1))
+        PLOWPRICE=$((PLOWPRICE + PLOWUP))
+        POPMSG="${PLOWNAMES[$FRONTLVL]} fitted!"
+    fi
+}
+
 buy_carriage() {
     TYPE=$1
 
-    if [ "$TYPE" = "A" ]; then
-        PRICE=$ARMORPRICE
-    elif [ "$TYPE" = "G" ]; then
+    if [ "$TYPE" = "G" ]; then
         PRICE=$GUNPRICE
+        OWNED=$GUNS
+    elif [ "$TYPE" = "M" ]; then
+        PRICE=$AMMOCARPRICE
+        OWNED=$AMMOCARS
     else
         PRICE=$FUELPRICE
+        OWNED=$FUELCARS
     fi
 
-    if [ $NCAR -ge $MAXCAR ]; then
+    if [ $OWNED -ge 1 ]; then
+        POPMSG="you already have one"
+    elif [ $NCAR -ge $MAXCAR ]; then
         POPMSG="train is full ($MAXCAR max)"
     elif [ $SCRAP -lt $PRICE ]; then
         POPMSG="not enough scrap..."
@@ -338,22 +513,39 @@ buy_carriage() {
         NCAR=$((NCAR + 1))
         BASEX=$((2 + NCAR * CARW))
 
-        if [ "$TYPE" = "A" ]; then
-            ARMORS=$((ARMORS + 1))
-            ARMORPRICE=$((ARMORPRICE + PRICEUP))
-            POPMSG="armor carriage added!"
-        elif [ "$TYPE" = "G" ]; then
-            GUNS=$((GUNS + 1))
+        if [ "$TYPE" = "G" ]; then
+            GUNS=1
             MAXAMMO=$((MAXAMMO + 10))
             AMMO=$((AMMO + 10))
-            GUNPRICE=$((GUNPRICE + PRICEUP))
-            POPMSG="gun added! SPACE = shoot"
+            POPMSG="gun added! it fires itself"
+        elif [ "$TYPE" = "M" ]; then
+            AMMOCARS=1
+            MAXAMMO=$((MAXAMMO + 20))
+            AMMO=$((AMMO + 20))
+            POPMSG="ammo carriage! filled free"
         else
+            FUELCARS=1
             MAXFUEL=$((MAXFUEL + 25))
             FUEL=$((FUEL + 25))
-            FUELPRICE=$((FUELPRICE + PRICEUP))
-            POPMSG="fuel carriage! +25 tank, filled free"
+            POPMSG="fuel carriage! filled free"
         fi
+    fi
+}
+
+buy_fuelup() {
+    if [ $FUELCARS -eq 0 ]; then
+        POPMSG="you need a fuel carriage"
+    elif [ $FUELLVL -ge $MAXFUELLVL ]; then
+        POPMSG="fuel upgrade is maxed"
+    elif [ $SCRAP -lt $FUELUPPRICE ]; then
+        POPMSG="not enough scrap..."
+    else
+        SCRAP=$((SCRAP - FUELUPPRICE))
+        FUELLVL=$((FUELLVL + 1))
+        MAXFUEL=$((MAXFUEL + 25))
+        FUEL=$((FUEL + 25))
+        FUELUPPRICE=$((FUELUPPRICE + FUELUPUP))
+        POPMSG="fuel carriage is now LV$FUELLVL!"
     fi
 }
 
@@ -394,10 +586,12 @@ shop() {
                     0) buy_refuel ;;
                     1) buy_repair ;;
                     2) buy_ammo ;;
-                    3) buy_carriage A ;;
+                    3) buy_plow ;;
                     4) buy_carriage G ;;
-                    5) buy_carriage F ;;
-                    6) break ;;
+                    5) buy_carriage M ;;
+                    6) buy_carriage F ;;
+                    7) buy_fuelup ;;
+                    8) break ;;
                 esac
                 ;;
         esac
@@ -407,15 +601,24 @@ shop() {
         draw_menu
     done
 
-    for ((r=12; r<=23; r++))
+    for ((r=MENUTOP; r<=MENUTOP+12; r++))
     do
-        tput cup $r 0
-        tput el
+        goto $r 0
+        printf '\033[K'
     done
 }
 
 while [ $HEALTH -gt 0 ] && [ $FUEL -gt 0 ]
 do
+    DELAY=$SPEED
+
+    if [ $TRACEON -gt 0 ]; then
+        TRACEON=$((TRACEON - 1))
+        if [ $TRACEON -eq 0 ]; then
+            erase_tracer
+        fi
+    fi
+
     # state update
     if [ "$STATE" = "drive" ]; then
         DISTANCE=$((DISTANCE + 1))
@@ -436,16 +639,49 @@ do
             SX=$((WIDTH / 2 - STW / 2))
             clear_zombies
             NEXTSTATION=$((DISTANCE + 200 + RANDOM % 301))
+            STOPX=$((SX + 20))
+            if [ $STOPX -lt $MINSTOP ]; then
+                STOPX=$MINSTOP
+            fi
             STATE="arrive"
         fi
 
     elif [ "$STATE" = "arrive" ]; then
         TX=$((TX + 1))
-        if [ $TX -ge $((SX + 20)) ] && [ $TX -ge $MINSTOP ]; then
+        REMAIN=$((STOPX - TX))
+
+        if [ $REMAIN -le 0 ]; then
+            BRAKING=0
+            MSG=""
+            MSGTIMER=0
             STATE="shop"
+        elif [ $REMAIN -gt 14 ]; then
+            BRAKING=0
+        else
+            BRAKING=1
+            if [ $REMAIN -gt 10 ]; then
+                DELAY=0.13
+            elif [ $REMAIN -gt 7 ]; then
+                DELAY=0.17
+            elif [ $REMAIN -gt 4 ]; then
+                DELAY=0.22
+            elif [ $REMAIN -gt 2 ]; then
+                DELAY=0.30
+            else
+                DELAY=0.40
+            fi
         fi
 
     elif [ "$STATE" = "leave" ]; then
+        LEAVET=$((LEAVET + 1))
+        if [ $LEAVET -le 3 ]; then
+            DELAY=0.30
+        elif [ $LEAVET -le 6 ]; then
+            DELAY=0.22
+        elif [ $LEAVET -le 9 ]; then
+            DELAY=0.16
+        fi
+
         TX=$((TX - 1))
         SX=$((SX - 2))
         SCROLL=$((SCROLL + 2))
@@ -483,8 +719,32 @@ do
 
     # track
     OFFSET=$((SCROLL % 4))
-    tput cup 10 0
+    goto 10 0
     echo "${TRACK:$OFFSET:$WIDTH}"
+
+    # braking sparks
+    if [ "$STATE" = "arrive" ] && [ $BRAKING -eq 1 ]; then
+        if [ $((FRAME % 4)) -lt 2 ]; then
+            MSG="~ SCREEEEEECH ~"
+        else
+            MSG="- SCREEEECH -"
+        fi
+        MSGTIMER=2
+
+        goto 11 0
+        printf '\033[K'
+        draw_sparks $((TX + 4)) $((TX + 8)) $((TX + 12))
+        for ((c=0; c<NCAR; c++))
+        do
+            CX=$((TX - CARW * (c + 1)))
+            draw_sparks $((CX + 2)) $((CX + 6))
+        done
+        SPARKON=1
+    elif [ $SPARKON -eq 1 ]; then
+        goto 11 0
+        printf '\033[K'
+        SPARKON=0
+    fi
 
     # spawn a zombie
     if [ "$STATE" = "drive" ] && [ $SALIVE -eq 0 ] && [ $((RANDOM % 20)) -eq 0 ] && [ $((FRAME - LASTSPAWN)) -gt 8 ]; then
@@ -500,17 +760,17 @@ do
     fi
 
     # move every zombie
-    FRONT=$((TX + 15))
+    FRONT=$((TX + 21))
     for ((z=0; z<MAXZ; z++))
     do
         if [ ${ZALIVE[$z]} -eq 1 ]; then
             ZX[$z]=$((${ZX[$z]} - 2))
 
-            tput cup 9 ${ZX[$z]}
+            goto 9 ${ZX[$z]}
             echo -n "Z  "
 
             if [ ${ZX[$z]} -le $FRONT ]; then
-                tput cup 9 ${ZX[$z]}
+                goto 9 ${ZX[$z]}
                 echo -n "   "
 
                 ZALIVE[$z]=0
@@ -519,8 +779,8 @@ do
                 MSG="SPLAT! +$SCRAPKILL scrap"
                 MSGTIMER=10
 
-                if [ $((RANDOM % 4)) -eq 0 ]; then
-                    DMG=$((ZDAMAGE - 2 * ARMORS))
+                if [ $((RANDOM % (4 + FRONTLVL))) -eq 0 ]; then
+                    DMG=$((ZDAMAGE - 2 * FRONTLVL))
                     if [ $DMG -lt 1 ]; then
                         DMG=1
                     fi
@@ -531,7 +791,18 @@ do
         fi
     done
 
-    tput cup 1 2
+    # gun carriage auto fire
+    if [ $GUNS -gt 0 ] && [ $AMMO -gt 0 ]; then
+        if [ "$STATE" = "drive" ] || [ "$STATE" = "approach" ] || [ "$STATE" = "leave" ]; then
+            if [ $GUNCD -gt 0 ]; then
+                GUNCD=$((GUNCD - 1))
+            elif fire_at_nearest $GUNRANGE; then
+                GUNCD=$((6 + RANDOM % 4))
+            fi
+        fi
+    fi
+
+    goto 1 2
     printf "%-45s" "$MSG"
     if [ $MSGTIMER -gt 0 ]; then
         MSGTIMER=$((MSGTIMER - 1))
@@ -540,7 +811,7 @@ do
         fi
     fi
 
-    BURN=$((10 - NCAR))
+    BURN=$((10 - NCAR + FUELLVL))
     if [ "$STATE" != "shop" ] && [ $((FRAME % BURN)) -eq 0 ]; then
         FUEL=$((FUEL - 1))
     fi
@@ -550,12 +821,13 @@ do
     if [ "$STATE" = "shop" ]; then
         shop
         STATE="leave"
+        LEAVET=0
     fi
 
     FRAME=$((FRAME + 1))
 
     PRESS=""
-    read -rsn1 -t $SPEED PRESS
+    read -rsn1 -t $DELAY PRESS
     if [ "$PRESS" = " " ]; then
         shoot
     fi
