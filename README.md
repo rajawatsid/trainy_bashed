@@ -10,29 +10,29 @@ choo choo train
 
 ## roadmaps
 ### make moving train
-- [ ] train moves across terminal, it should stay in center
+- [x] train moves across terminal, it should stay in left sided
 - [ ] asjust speed
 - [x] ASCII train
 
 ### stats
-- [ ] Variables like health, fuel, scrap, kills, and distance from station
-- [ ] status bar at top of screen
-- [ ] fuel burns as train moves, add fuel types
+- [x] variables like health, fuel, scrap, kills, and distance from station
+- [x] status bar at top of screen
+- [x] fuel burns as train moves, add fuel types
     - [ ] coal
     - [ ] diesel
     - [ ] nuclear
-- [ ] game is over when health or fuel end
+- [x] game is over when health or fuel end
 
 ### zombies
-- [ ] zombies appear at random on track
+- [x] zombies appear at random on track
 - [ ] add different types of zombies
-    - [ ] normal, driving can kill them
+    - [x] normal, driving can kill them
     - [ ] big, need to shoot them
     - [ ] armor, need to have special cannon or armor at front of train
 - [ ] zombie if reaches train, damages it
 
 ### stations
-- [ ] should appear at every few distance
+- [x] should appear at every few distance
 - [ ] when train stops, an announcement should be given
 - [ ] shop menu
     - [ ] repair
