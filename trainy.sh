@@ -137,22 +137,76 @@ do
     TRACK="${TRACK}===|"
 done
 
-draw_clipped() {
-    ROW=$1
-    COL=$2
-    TEXT="$3  "
+# ---------------------------------------------------------------
+# scene compositing
+#
+# Rows 3..9 are built in memory (BUF) and printed once per frame.
+# put() overlays a sprite line onto a row: leading and trailing
+# spaces of the sprite are TRANSPARENT (whatever is already on the
+# row shows through), spaces inside the sprite stay solid.
+# Draw order = layer order: station first, then the train on top.
+# ---------------------------------------------------------------
 
-    if [ $COL -lt 0 ]; then
-        TEXT=${TEXT:$((-COL))}
-        COL=0
+printf -v BLANK '%*s' "$WIDTH" ''
+BLANK=${BLANK:0:$((WIDTH - 1))}
+BUF=()
+
+begin_scene() {
+    for ((r=3; r<=9; r++))
+    do
+        BUF[$r]=$BLANK
+    done
+}
+
+flush_scene() {
+    for ((r=3; r<=9; r++))
+    do
+        goto $r 0
+        printf '%s' "${BUF[$r]}"
+    done
+}
+
+put() {
+    local row=$1 col=$2 text=$3
+    local trimmed lead len line
+
+    # trim leading spaces (they become a column offset)
+    trimmed=${text#"${text%%[! ]*}"}
+    lead=$(( ${#text} - ${#trimmed} ))
+    # trim trailing spaces
+    trimmed=${trimmed%"${trimmed##*[! ]}"}
+    col=$((col + lead))
+
+    # clip against the left edge
+    if [ $col -lt 0 ]; then
+        trimmed=${trimmed:$((-col))}
+        col=0
     fi
 
-    AVAIL=$((WIDTH - 1 - COL))
-    if [ $AVAIL -gt 0 ]; then
-        TEXT=${TEXT:0:$AVAIL}
-        goto $ROW $COL
-        echo -n "$TEXT"
+    # clip against the right edge
+    local avail=$((WIDTH - 1 - col))
+    if [ $avail -le 0 ]; then
+        return
     fi
+    trimmed=${trimmed:0:$avail}
+
+    len=${#trimmed}
+    if [ $len -eq 0 ]; then
+        return
+    fi
+
+    line=${BUF[$row]}
+    BUF[$row]="${line:0:$col}${trimmed}${line:$((col + len))}"
+}
+
+draw_station() {
+    put 3 $SX "                  |>"
+    put 4 $SX "          ________|_______"
+    put 5 $SX "         |    STATION     |"
+    put 6 $SX "         |  ____    ____  |"
+    put 7 $SX "         | |    |  |    | |"
+    put 8 $SX " ________|_|____|__|____|_|________"
+    put 9 $SX "|__________________________________|"
 }
 
 draw_stats() {
@@ -211,14 +265,10 @@ draw_carriage() {
     esac
     C3=${C3//W/$WHEEL}
 
-    goto 6 $((CX - 1))
-    echo " $C0"
-    goto 7 $((CX - 1))
-    echo " $C1"
-    goto 8 $((CX - 1))
-    echo " $C2"
-    goto 9 $((CX - 1))
-    echo " $C3"
+    put 6 $CX "$C0"
+    put 7 $CX "$C1"
+    put 8 $CX "$C2"
+    put 9 $CX "$C3"
 }
 
 draw_plow() {
@@ -229,12 +279,9 @@ draw_plow() {
         3) P1='_/\_'; P2='|##>'; P3='\##>' ;;
     esac
 
-    goto 7 $((TX + 17))
-    printf '%s ' "$P1"
-    goto 8 $((TX + 17))
-    printf '%s ' "$P2"
-    goto 9 $((TX + 17))
-    printf '%s ' "$P3"
+    put 7 $((TX + 17)) "$P1"
+    put 8 $((TX + 17)) "$P2"
+    put 9 $((TX + 17)) "$P3"
 }
 
 draw_train() {
@@ -245,14 +292,10 @@ draw_train() {
     fi
     E3=${ENG_3//W/$WHEEL}
 
-    goto 6 $((TX - 1))
-    echo " $SMOKE "
-    goto 7 $((TX - 1))
-    echo " $ENG_1 "
-    goto 8 $((TX - 1))
-    echo " $ENG_2 "
-    goto 9 $((TX - 1))
-    echo " $E3 "
+    put 6 $TX "$SMOKE"
+    put 7 $TX "$ENG_1"
+    put 8 $TX "$ENG_2"
+    put 9 $TX "$E3"
 
     draw_plow
 
@@ -260,6 +303,15 @@ draw_train() {
     do
         draw_carriage $((TX - CARW * (c + 1))) "${CARS[$c]}"
     done
+}
+
+render_scene() {
+    begin_scene
+    if [ $SALIVE -eq 1 ]; then
+        draw_station
+    fi
+    draw_train
+    flush_scene
 }
 
 draw_sparks() {
@@ -596,7 +648,7 @@ shop() {
                 ;;
         esac
 
-        draw_train
+        render_scene
         draw_stats
         draw_menu
     done
@@ -695,18 +747,7 @@ do
         SALIVE=0
     fi
 
-    # station
-    if [ $SALIVE -eq 1 ]; then
-        draw_clipped 3 $SX "                  |>"
-        draw_clipped 4 $SX "          ________|_______"
-        draw_clipped 5 $SX "         |    STATION     |"
-        draw_clipped 6 $SX "         |  ____    ____  |"
-        draw_clipped 7 $SX "         | |    |  |    | |"
-        draw_clipped 8 $SX " ________|_|____|__|____|_|________"
-        draw_clipped 9 $SX "|__________________________________|"
-    fi
-
-    # train
+    # wheel animation
     if [ "$STATE" = "shop" ]; then
         WHEEL="+"
     elif [ $((FRAME % 2)) -eq 0 ]; then
@@ -715,7 +756,8 @@ do
         WHEEL="x"
     fi
 
-    draw_train
+    # station + train, composited (train spaces are transparent)
+    render_scene
 
     # track
     OFFSET=$((SCROLL % 4))
