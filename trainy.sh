@@ -2,10 +2,7 @@
 
 
 #   trainy               play
-#   trainy --install     install it as the 'trainy' command
 #   trainy --uninstall   remove it again   (add -y to skip the question)
-
-VERSION="1.0"
 
 trainy_usage() {
     cat <<'USAGE'
@@ -13,11 +10,28 @@ TRAINY - a zombie train survival game
 
 Usage:
   trainy                 play the game
-  trainy --install       install as the 'trainy' command
   trainy --uninstall     remove TRAINY (add -y to skip the confirmation)
   trainy --version       show the version
   trainy --help          show this help
 USAGE
+}
+
+trainy_version() {
+    local release version
+    if ! command -v curl >/dev/null 2>&1; then
+        echo "trainy: curl is required to fetch the latest release version" >&2
+        return 1
+    fi
+    if ! release=$(curl -fsSL "https://api.github.com/repos/rajawatsid/trainy_bashed/releases/latest"); then
+        echo "trainy: unable to fetch the latest GitHub release version" >&2
+        return 1
+    fi
+    version=$(printf '%s\n' "$release" | sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p')
+    if [ -z "$version" ]; then
+        echo "trainy: latest GitHub release has no tag name" >&2
+        return 1
+    fi
+    printf 'trainy %s\n' "$version"
 }
 
 
@@ -38,35 +52,7 @@ trainy_resolve_self() {
 
 
 trainy_is_ours() {
-    [ -f "$1" ] && head -n 3 "$1" 2>/dev/null | grep -q 'TRAINY-ID: zombie-train-game'
-}
-
-trainy_install() {
-    trainy_resolve_self
-    local dest_dir
-    if [ -w /usr/local/bin ]; then
-        dest_dir=/usr/local/bin
-    else
-        dest_dir="$HOME/.local/bin"
-        mkdir -p "$dest_dir" || return 1
-    fi
-    local dest="$dest_dir/trainy"
-
-    if [ "$SELF_PATH" = "$dest" ]; then
-        echo "TRAINY is already installed at $dest"
-        return 0
-    fi
-    if ! cp "$SELF_PATH" "$dest"; then
-        echo "trainy: could not write to $dest" >&2
-        return 1
-    fi
-    chmod +x "$dest"
-    echo "Installed TRAINY to $dest"
-    case ":$PATH:" in
-        *":$dest_dir:"*) echo "Run it with:  trainy" ;;
-        *) echo "Note: $dest_dir is not on your PATH yet. Add this to your shell profile:"
-           echo "  export PATH=\"$dest_dir:\$PATH\"" ;;
-    esac
+    [ -f "$1" ] && grep -q '^trainy_uninstall()' "$1" 2>/dev/null
 }
 
 trainy_uninstall() {
@@ -77,6 +63,9 @@ trainy_uninstall() {
 
 
     local -a cands=("$HOME/.local/bin/trainy" "$HOME/bin/trainy" "/usr/local/bin/trainy")
+    if [ "$(basename -- "${BASH_SOURCE[0]}")" = trainy ]; then
+        cands+=("${BASH_SOURCE[0]}")
+    fi
     local cv
     cv=$(command -v trainy 2>/dev/null)
     if [ -n "$cv" ]; then
@@ -154,17 +143,13 @@ case "${1:-}" in
         trainy_uninstall "${2:-}"
         exit $?
         ;;
-    --install)
-        trainy_install
-        exit $?
-        ;;
     --help|-h)
         trainy_usage
         exit 0
         ;;
     --version|-v)
-        echo "trainy $VERSION"
-        exit 0
+        trainy_version
+        exit $?
         ;;
     "") ;;
     *)

@@ -97,5 +97,7 @@ fi
 
 printf "${CYAN}To uninstall:${RESET}\n"
 printf "    curl -fsSL https://raw.githubusercontent.com/$REPO/$BRANCH/install.sh | bash -s -- --uninstall\n\n"
+printf "${CYAN}Or:${RESET}\n"
+printf "    trainy --uninstall"
 
 success "All done. Choo choo!"
