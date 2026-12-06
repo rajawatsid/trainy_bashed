@@ -1,5 +1,184 @@
 #!/bin/bash
 
+
+#   trainy               play
+#   trainy --install     install it as the 'trainy' command
+#   trainy --uninstall   remove it again   (add -y to skip the question)
+
+VERSION="1.0"
+
+trainy_usage() {
+    cat <<'USAGE'
+TRAINY - a zombie train survival game
+
+Usage:
+  trainy                 play the game
+  trainy --install       install as the 'trainy' command
+  trainy --uninstall     remove TRAINY (add -y to skip the confirmation)
+  trainy --version       show the version
+  trainy --help          show this help
+USAGE
+}
+
+
+trainy_resolve_self() {
+    local src=${BASH_SOURCE[0]} dir
+    while [ -L "$src" ]
+    do
+        dir=$(cd -P "$(dirname "$src")" && pwd)
+        src=$(readlink "$src")
+        case $src in
+            /*) ;;
+            *) src="$dir/$src" ;;
+        esac
+    done
+    dir=$(cd -P "$(dirname "$src")" && pwd)
+    SELF_PATH="$dir/$(basename "$src")"
+}
+
+
+trainy_is_ours() {
+    [ -f "$1" ] && head -n 3 "$1" 2>/dev/null | grep -q 'TRAINY-ID: zombie-train-game'
+}
+
+trainy_install() {
+    trainy_resolve_self
+    local dest_dir
+    if [ -w /usr/local/bin ]; then
+        dest_dir=/usr/local/bin
+    else
+        dest_dir="$HOME/.local/bin"
+        mkdir -p "$dest_dir" || return 1
+    fi
+    local dest="$dest_dir/trainy"
+
+    if [ "$SELF_PATH" = "$dest" ]; then
+        echo "TRAINY is already installed at $dest"
+        return 0
+    fi
+    if ! cp "$SELF_PATH" "$dest"; then
+        echo "trainy: could not write to $dest" >&2
+        return 1
+    fi
+    chmod +x "$dest"
+    echo "Installed TRAINY to $dest"
+    case ":$PATH:" in
+        *":$dest_dir:"*) echo "Run it with:  trainy" ;;
+        *) echo "Note: $dest_dir is not on your PATH yet. Add this to your shell profile:"
+           echo "  export PATH=\"$dest_dir:\$PATH\"" ;;
+    esac
+}
+
+trainy_uninstall() {
+    local yes=0
+    case "$1" in
+        -y|--yes) yes=1 ;;
+    esac
+
+
+    local -a cands=("$HOME/.local/bin/trainy" "$HOME/bin/trainy" "/usr/local/bin/trainy")
+    local cv
+    cv=$(command -v trainy 2>/dev/null)
+    if [ -n "$cv" ]; then
+        cands+=("$cv")
+    fi
+
+    local -a targets=()
+    local c t dup
+    for c in "${cands[@]}"
+    do
+        if [ ! -e "$c" ] && [ ! -L "$c" ]; then
+            continue
+        fi
+        if ! trainy_is_ours "$c"; then
+            continue
+        fi
+        dup=0
+        for t in "${targets[@]}"
+        do
+            if [ "$t" = "$c" ]; then
+                dup=1
+            fi
+        done
+        if [ $dup -eq 0 ]; then
+            targets+=("$c")
+        fi
+    done
+
+    if [ ${#targets[@]} -eq 0 ]; then
+        echo "TRAINY doesn't seem to be installed. Nothing to remove."
+        return 0
+    fi
+
+    echo "This will remove TRAINY:"
+    for t in "${targets[@]}"
+    do
+        echo "  $t"
+    done
+
+    if [ $yes -eq 0 ]; then
+        if [ ! -t 0 ]; then
+            echo "Not a terminal, run again with -y to confirm."
+            return 1
+        fi
+        local ans
+        read -r -p "Remove it? [y/N] " ans
+        case "$ans" in
+            y|Y|yes|YES) ;;
+            *) echo "Cancelled. TRAINY is still installed."; return 1 ;;
+        esac
+    fi
+
+    local failed=0
+    for t in "${targets[@]}"
+    do
+        if [ ! -e "$t" ] && [ ! -L "$t" ]; then
+            continue
+        fi
+        if rm -f -- "$t" 2>/dev/null; then
+            echo "removed $t"
+        else
+            echo "could not remove $t (try: sudo trainy --uninstall -y)" >&2
+            failed=1
+        fi
+    done
+
+    if [ $failed -eq 0 ]; then
+        echo "TRAINY has been uninstalled. Thanks for playing!"
+    fi
+    return $failed
+}
+
+case "${1:-}" in
+    --uninstall|--remove)
+        trainy_uninstall "${2:-}"
+        exit $?
+        ;;
+    --install)
+        trainy_install
+        exit $?
+        ;;
+    --help|-h)
+        trainy_usage
+        exit 0
+        ;;
+    --version|-v)
+        echo "trainy $VERSION"
+        exit 0
+        ;;
+    "") ;;
+    *)
+        echo "trainy: unknown option '$1'" >&2
+        trainy_usage >&2
+        exit 2
+        ;;
+esac
+
+if [ ! -t 0 ] || [ ! -t 1 ]; then
+    echo "trainy needs an interactive terminal." >&2
+    exit 1
+fi
+
 OLDTTY=$(stty -g)
 
 cleanup() {
@@ -161,6 +340,26 @@ SALIVE=0
 SX=0
 NEXTSTATION=100
 
+
+TALIVE=0
+TTX=0
+TITLE=(
+    ' _____   ____       _      ___   _   _  __   __'
+    '|_   _| |  _ \     / \    |_ _| | \ | | \ \ / /'
+    '  | |   | |_) |   / _ \    | |  |  \| |  \ V / '
+    '  | |   |  _ <   / ___ \   | |  | |\  |   | |  '
+    '  |_|   |_| \_\ /_/   \_\ |___| |_| \_|   |_|  '
+)
+TITLEW=47
+DEATH=(
+    '__   __  ___   _   _      ____   ___  _____  ____  '
+    '\ \ / / / _ \ | | | |    |  _ \ |_ _|| ____||  _ \ '
+    ' \ V / | | | || | | |    | | | | | | |  _|  | | | |'
+    '  | |  | |_| || |_| |    | |_| | | | | |___ | |_| |'
+    '  |_|   \___/  \___/     |____/ |___||_____||____/ '
+)
+DEATHW=51
+
 MSG=""
 MSGTIMER=0
 CHEAT=""
@@ -207,9 +406,7 @@ done
 # scene compositing
 #
 # Rows 3..9 are built in memory (BUF) and printed once per frame.
-# put() overlays a sprite line onto a row: leading and trailing
-# spaces of the sprite are TRANSPARENT (whatever is already on the
-# row shows through), spaces inside the sprite stay solid.
+# put() overlays a sprite line onto a row: leading and trailing spaces of the sprite are TRANSPARENT (whatever is already on the row shows through), spaces inside the sprite stay solid.
 # Draw order = layer order: station first, then the train on top.
 # ---------------------------------------------------------------
 
@@ -417,8 +614,19 @@ draw_train() {
     done
 }
 
+draw_title() {
+    local tr
+    for ((tr=0; tr<5; tr++))
+    do
+        put $((4 + tr)) $TTX "${TITLE[$tr]}"
+    done
+}
+
 render_scene() {
     begin_scene
+    if [ $TALIVE -eq 1 ]; then
+        draw_title
+    fi
     if [ $SALIVE -eq 1 ]; then
         draw_station
     fi
@@ -1358,6 +1566,102 @@ shop() {
     done
 }
 
+center() {
+    local row=$1 text=$2 color=${3:-0}
+    local col=$(( (WIDTH - ${#text}) / 2 ))
+    if [ $col -lt 0 ]; then
+        col=0
+    fi
+    goto $row $col
+    printf '\033[%sm%s\033[0m' "$color" "$text"
+}
+
+title_screen() {
+    TALIVE=1
+    TTX=$(( (WIDTH - TITLEW) / 2 ))
+    if [ $TTX -lt 0 ]; then
+        TTX=0
+    fi
+    TX=$((TTX + TITLEW - 8))  
+    WHEEL="+"
+
+    local pk="" pk2=""
+    while true
+    do
+        render_scene
+        goto 10 0
+        echo "${TRACK:0:$WIDTH}"
+        center 2 "~ A train in a dead world ~"
+        if [ $((FRAME % 8)) -lt 5 ]; then
+            center 12 "[ press any key to start ]   (q = quit)"
+        else
+            goto 12 0
+            printf '\033[K'
+        fi
+        FRAME=$((FRAME + 1))
+        if read -rsn1 -t 0.12 pk; then
+            break
+        fi
+    done
+
+    if [ "$pk" = $'\e' ]; then
+        read -rsn2 -t 0.05 pk2
+    fi
+    if [ "$pk" = "q" ] || [ "$pk" = "Q" ]; then
+        clear
+        exit 0
+    fi
+
+    goto 2 0
+    printf '\033[K'
+    goto 12 0
+    printf '\033[K'
+    STATE="leave"
+    LEAVET=0
+}
+
+
+death_screen() {
+    local cause=$1 shade r
+    while read -rsn1 -t 0.05 JUNK; do :; done
+    clear
+
+    local rows
+    rows=$(tput lines)
+    local top=$(( (rows - 14) / 2 ))
+    if [ $top -lt 1 ]; then
+        top=1
+    fi
+    local left=$(( (WIDTH - DEATHW) / 2 ))
+
+    if [ $left -ge 0 ]; then
+        for shade in "2;31" "31" "1;31"
+        do
+            for ((r=0; r<5; r++))
+            do
+                goto $((top + r)) $left
+                printf '\033[%sm%s\033[0m' "$shade" "${DEATH[$r]}"
+            done
+            nap 0.55
+        done
+    else
+        center $((top + 2)) "Y O U   D I E D" "1;31"
+    fi
+
+    center $((top + 7)) "$cause" "31"
+    center $((top + 9)) "Kills: $KILLS     Scrap: $SCRAP     Distance: $DISTANCE" "0"
+
+    while read -rsn1 -t 0.05 JUNK; do :; done
+    nap 1
+    center $((top + 12)) "[ press any key to exit ]" "2"
+    read -rsn1 JUNK
+
+    clear
+    echo "Thanks for playing TRAINY."
+}
+
+title_screen
+
 while [ $HEALTH -gt 0 ] && [ $FUEL -gt 0 ]
 do
     DELAY=$SPEED
@@ -1435,6 +1739,12 @@ do
         TX=$((TX - 1))
         SX=$((SX - 2))
         SCROLL=$((SCROLL + 2))
+        if [ $TALIVE -eq 1 ]; then
+            TTX=$((TTX - 3))
+            if [ $((TTX + TITLEW)) -le 0 ]; then
+                TALIVE=0
+            fi
+        fi
         if [ $TX -le $BASEX ]; then
             TX=$BASEX
             STATE="drive"
@@ -1551,6 +1861,7 @@ do
         fi
     done
 
+    # first zombie tutorial
     if [ $TUTZ -eq 0 ] && [ "$STATE" != "shop" ]; then
         for ((z=0; z<MAXZ; z++))
         do
@@ -1594,7 +1905,7 @@ do
         FUEL=$((FUEL + 1))
     fi
 
-    # battery wear
+    # the battery wears out while driving
     if [ $FTYPE -eq 1 ] && [ "$STATE" != "shop" ] && [ $((FRAME % BATWEAREVERY)) -eq 0 ]; then
         BATDUR=$((BATDUR - 1))
         recalc_maxfuel
@@ -1647,12 +1958,10 @@ do
     fi
 done
 
-clear
 if [ $HEALTH -le 0 ]; then
-    echo "GAME OVER - zombies wrecked your train"
+    death_screen "The dead tore your train apart."
 elif [ $BATDEAD -eq 1 ]; then
-    echo "GAME OVER - your battery died"
+    death_screen "Your battery gave out in the dark."
 else
-    echo "GAME OVER - out of fuel"
+    death_screen "The fire went out and the train rolled to a halt."
 fi
-echo "Kills: $KILLS   Scrap: $SCRAP   Distance: $DISTANCE"
