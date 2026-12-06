@@ -18,18 +18,19 @@ choo choo train
 - [x] variables like health, fuel, scrap, kills, and distance from station
 - [x] status bar at top of screen
 - [x] fuel burns as train moves, add fuel types
-    - [ ] coal
-    - [ ] diesel
-    - [ ] nuclear
+    - [x] coal
+    - [x] diesel
+    - [x] biofuel
+    - [x] nuclear
 - [x] game is over when health or fuel end
 
 ### zombies
 - [x] zombies appear at random on track
-- [ ] add different types of zombies
+- [x] add different types of zombies
     - [x] normal, driving can kill them
-    - [ ] big, need to shoot them
-    - [ ] armor, need to have special cannon or armor at front of train
-- [ ] zombie if reaches train, damages it
+    - [x] brutee
+    - [x] runner
+- [x] zombie if reaches train, damages it
 
 ### stations
 - [x] should appear at every few distance
