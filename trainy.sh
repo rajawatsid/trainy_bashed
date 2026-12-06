@@ -42,7 +42,7 @@ ZSCRAP=(4 6 15 10)    # scrap reward
 ZDMGT=(6 5 12 4)      # health damage if it hurts the train
 ZWEAR=(1 1 6 2)       # durability the plow loses when it rams one
 LOOTFUEL=5            # looter drops this much fuel when SHOT
-LOOTAMMO=3            # and this much ammo
+LOOTAMMO=3            # ...and this much ammo
 
 REFUELPRICE=10
 REPAIRPRICE=10
@@ -113,11 +113,18 @@ FTUNIT=("coal" "" "diesel" "biofuel" "")
 FTREFAMT=(25 25 25 25 100)          # amount added by the station refuel
 FTREFPRICE=(10 6 14 6 40)
 FTDONE=("refuelled!" "recharged!" "refuelled!" "refuelled!" "new rods fitted!")
-FTDESC=("Cheap & reliable. Default." "Cheap. Recharge; solar-ready" "Efficient but pricey refills" "Cheap. Zombie kills add fuel" "Practically unlimited fuel.")
+FTDESC=("Cheap & reliable. Default." "Cheap, solar-ready. Wears out" "Efficient but pricey refills" "Cheap. Zombie kills add fuel" "Practically unlimited fuel.")
 FTYPE=0
 BIOKILL=2          # biofuel: fuel gained per zombie killed
 SOLARPRICE=50
 SOLAREVERY=8       # solar carriage adds 1 charge every N frames (battery only)
+
+# battery durability: wears while driving, only a NEW battery fixes it
+BATMAX=100
+BATDUR=100
+BATWEAREVERY=40    # lose 1 durability every N frames of driving on battery
+BATMINPCT=40       # tank shrinks to this % of normal as the battery wears out
+BATDEAD=0
 
 # ammo upgrades (LV0 = standard)
 AMMOLVL=0
@@ -184,6 +191,11 @@ PCONF=-1
 PANMSG=""
 PANSHOWN=0
 PCOL=38
+SIDEW=40
+TUT1=0      # first-station tutorial done?
+TUTF=0      # fuel-carriage tutorial done?
+TUTZ=0      # first-zombie tutorial done?
+TUTSKIP=0
 
 TRACK=""
 for ((i=0; i<100; i++))
@@ -279,6 +291,9 @@ draw_stats() {
         fi
     fi
     ftxt="FUEL: ${FTNAME[$FTYPE]} LV${FUELLVL}"
+    if [ $FTYPE -eq 1 ]; then
+        ftxt="${ftxt} $((BATDUR * 100 / BATMAX))%"
+    fi
     if [ $SOLARCARS -eq 1 ] && [ $FTYPE -eq 1 ]; then
         ftxt="${ftxt} +SUN"
     fi
@@ -576,7 +591,12 @@ printf -v D32 '%*s' 32 ''; D32=${D32// /-}
 D18E=${D18//-/=}
 
 recalc_maxfuel() {
-    MAXFUEL=$((${FTBASE[$FTYPE]} + 25 * FUELCARS + 25 * FUELLVL))
+    local base=${FTBASE[$FTYPE]}
+    if [ $FTYPE -eq 1 ]; then
+        # a worn battery holds less charge
+        base=$(( base * (BATMINPCT + (100 - BATMINPCT) * BATDUR / BATMAX) / 100 ))
+    fi
+    MAXFUEL=$((base + 25 * FUELCARS + 25 * FUELLVL))
 }
 
 build_items() {
@@ -744,6 +764,9 @@ draw_panel() {
         local st mk="  "
         if [ $t -eq $FTYPE ]; then
             st="ACTIVE"
+            if [ $t -eq 1 ]; then
+                st="ACTIVE $((BATDUR * 100 / BATMAX))%"
+            fi
         else
             st="${FTPRICE[$t]} scrap"
         fi
@@ -758,6 +781,9 @@ draw_panel() {
     local eff=${FTEFF[$hl]}
     local info1
     printf -v info1 "Tank %d   Efficiency %d.%dx" $cap $((eff / 10)) $((eff % 10))
+    if [ $hl -eq 1 ] && [ $FTYPE -eq 1 ]; then
+        printf -v info1 "Tank %d   Health %d%%" $MAXFUEL $((BATDUR * 100 / BATMAX))
+    fi
 
     goto $((MENUTOP + 6)) $PCOL
     printf '+%s+' "$D32"
@@ -781,7 +807,27 @@ enter_panel() {
 
 panel_select() {
     local t=$PCHOICE
-    if [ $t -eq $FTYPE ]; then
+    if [ $t -eq 1 ] && [ $FTYPE -eq 1 ]; then
+        # replace the worn-out battery with a brand new one
+        if [ $BATDUR -ge $BATMAX ]; then
+            PANMSG="battery is brand new"
+            PCONF=-1
+        elif [ $PCONF -ne $t ]; then
+            if [ $SCRAP -lt ${FTPRICE[1]} ]; then
+                PANMSG="not enough scrap..."
+                PCONF=-1
+            else
+                PCONF=$t
+                PANMSG="ENTER to replace (${FTPRICE[1]} scrap)"
+            fi
+        else
+            SCRAP=$((SCRAP - ${FTPRICE[1]}))
+            BATDUR=$BATMAX
+            recalc_maxfuel
+            PCONF=-1
+            PANMSG="new battery installed!"
+        fi
+    elif [ $t -eq $FTYPE ]; then
         PANMSG="already running ${FTNAME[$t]}"
         PCONF=-1
     elif [ $PCONF -ne $t ]; then
@@ -795,6 +841,9 @@ panel_select() {
     else
         SCRAP=$((SCRAP - ${FTPRICE[$t]}))
         FTYPE=$t
+        if [ $t -eq 1 ]; then
+            BATDUR=$BATMAX
+        fi
         recalc_maxfuel
         FUEL=$((MAXFUEL / 2))
         PCONF=-1
@@ -969,6 +1018,222 @@ buy_fuelup() {
     fi
 }
 
+# ---------------------------------------------------------------
+# tutorials: typewriter text boxes
+# ---------------------------------------------------------------
+
+nap() {
+    read -rsn1 -t "$1" JUNK
+}
+
+# tut_box <row> <col> <width> <title> <text>
+# Types the text out (press any key to finish a line instantly),
+# then waits: ENTER = next, S = skip the rest of this tutorial.
+tut_box() {
+    local row=$1 col=$2 w=$3 title=$4 text=$5
+    if [ $TUTSKIP -eq 1 ]; then
+        return
+    fi
+
+    local inner=$((w - 4))
+    local -a L=()
+    local ln k c line
+    while IFS= read -r ln
+    do
+        L+=("$ln")
+    done < <(printf '%s\n' "$text" | fold -s -w $inner)
+
+    local n=${#L[@]}
+    local h=$((n + 4))
+    local border pad
+    printf -v border '%*s' $((w - 2)) ''
+    pad=$border
+    border=${border// /-}
+
+    local t=" ${title} "
+    goto $row $col
+    printf '+-%s%s+' "$t" "${border:$((${#t} + 1))}"
+    for ((k=1; k<=n+2; k++))
+    do
+        goto $((row + k)) $col
+        printf '|%s|' "$pad"
+    done
+    goto $((row + n + 3)) $col
+    printf '+%s+' "$border"
+
+    local fast=0
+    for ((k=0; k<n; k++))
+    do
+        line=${L[$k]}
+        goto $((row + 1 + k)) $((col + 2))
+        if [ $fast -eq 1 ]; then
+            printf '%s' "$line"
+        else
+            for ((c=0; c<${#line}; c++))
+            do
+                printf '%s' "${line:$c:1}"
+                if read -rsn1 -t 0.015 JUNK; then
+                    fast=1
+                    printf '%s' "${line:$((c + 1))}"
+                    break
+                fi
+            done
+        fi
+    done
+
+    goto $((row + n + 2)) $col
+    printf '| %-*s |' $inner "[ENTER] next   [S] skip"
+
+    local K REST
+    read -rsn1 K
+    if [ "$K" = $'\e' ]; then
+        read -rsn2 -t 0.05 REST
+    fi
+    if [ "$K" = "s" ] || [ "$K" = "S" ]; then
+        TUTSKIP=1
+    fi
+
+    for ((k=0; k<h; k++))
+    do
+        goto $((row + k)) $col
+        printf '%*s' $w ''
+    done
+}
+
+# box beside the shop menu (same spot as the fuel type panel)
+side_box() {
+    if [ $TUTSKIP -eq 1 ]; then
+        return
+    fi
+    # wipe the area first so the fuel panel doesn't peek out below the box
+    local pr
+    for ((pr=0; pr<=10; pr++))
+    do
+        goto $((MENUTOP + pr)) $PCOL
+        printf '%*s' $SIDEW ''
+    done
+    PANSHOWN=0
+    tut_box $MENUTOP $PCOL $SIDEW "$1" "$2"
+    PANSHOWN=0
+    draw_panel
+}
+
+# first zombie: box along the bottom of the screen
+tut_zombie() {
+    TUTZ=1
+    TUTSKIP=0
+    local bw=$((WIDTH - 4))
+    if [ $bw -gt 72 ]; then bw=72; fi
+
+    tut_box 12 2 $bw "WARNING" "That thing coming from the right is a ZOMBIE. Nobody remembers who got sick first. In a single winter the Hollow Fever emptied every city, and the dead never stayed down. The roads belong to them now. Only the old rails still run, and your battered locomotive is the last train in the world."
+    tut_box 12 2 $bw "HOW TO SURVIVE" "Zombies shamble toward your train. Ram them with the front of the engine to collect SCRAP, but a hit can hurt you. Stations along the way sell fuel, repairs and upgrades. Keep rolling and watch your FUEL: if the tank runs dry, it is over."
+
+    TUTSKIP=0
+    while read -rsn1 -t 0.01 JUNK; do :; done
+}
+
+TUTT=([0]="REFUEL" [1]="REPAIR" [2]="AMMO" [3]="ROUNDS" [4]="FRONT PLOW" [5]="PLOW REPAIR" [6]="GUN CARRIAGE" [7]="AMMO CARRIAGE" [8]="FUEL CARRIAGE" [11]="RESUME JOURNEY")
+TUTX=(
+    [0]="Fills your tank. Fuel burns while you drive, and when it hits zero the journey is over. Check the FUEL number at the top."
+    [1]="Heals 20 health. Every zombie that reaches the train can hurt it, and at 0 health the train is wrecked."
+    [2]="Buys 10 bullets for your guns. You need a gun carriage first. Press SPACE while driving to fire by hand."
+    [3]="Better bullets: more damage and fewer misses, plus extra ammo space. Needs a gun carriage."
+    [4]="A plow on the front rams zombies so they hurt less. Without one, a Brute ALWAYS hurts the train. Plows wear out: watch the PLOW bar at the top."
+    [5]="Restores plow durability. A broken plow protects nothing, so keep an eye on the bar."
+    [6]="A carriage that shoots zombies by itself. Kills give scrap, and a Looter shot dead drops extra loot."
+    [7]="Adds 20 ammo storage, filled for free. Every carriage you pull makes the train burn fuel a little faster."
+    [8]="Adds tank space and unlocks FUEL TYPES: coal, battery, diesel, biofuel and nuclear. Buy it and I will show you the rest!"
+    [11]="Leaves the station and gets you rolling again. Pick this when you are done shopping. Good luck, survivor!"
+)
+
+tut_station() {
+    TUT1=1
+    TUTSKIP=0
+
+    SCRAP=$((SCRAP + 25))
+    draw_stats
+    side_box "WELCOME" "Welcome to the station, survivor! Scrap buys fuel, repairs and upgrades here. Take 25 scrap as a token of appreciation. It is on the house!"
+
+    side_box "HOW TO MOVE" "Move the > cursor with j and k, or the UP and DOWN arrow keys. Press ENTER or SPACE to select or buy. Watch the cursor!"
+    if [ $TUTSKIP -eq 0 ]; then
+        local st
+        for st in 1 2 3
+        do
+            CHOICE=$((CHOICE + 1)); set_help; draw_menu; nap 0.35
+        done
+        for st in 1 2 3
+        do
+            CHOICE=$((CHOICE - 1)); set_help; draw_menu; nap 0.35
+        done
+    fi
+
+    local idx
+    for idx in 0 1 2 3 4 5 6 7 8 11
+    do
+        if [ $TUTSKIP -eq 1 ]; then
+            break
+        fi
+        CHOICE=$idx
+        set_help
+        draw_menu
+        side_box "${TUTT[$idx]}" "${TUTX[$idx]}"
+    done
+
+    CHOICE=0
+    VIEW=0
+    set_help
+    draw_menu
+    draw_panel
+    TUTSKIP=0
+}
+
+# plays right after the fuel carriage is bought
+tut_fuel() {
+    TUTF=1
+    TUTSKIP=0
+
+    CHOICE=$IDX_FUEL
+    set_help
+    draw_menu
+    draw_panel
+    side_box "FUEL TYPES" "Fuel carriage installed! It adds tank space and unlocks FUEL TYPES. Put the cursor on 'Fuel type' and press l or ENTER to open the side menu."
+
+    if [ $TUTSKIP -eq 0 ]; then
+        enter_panel
+        draw_menu
+        draw_panel
+        nap 0.6
+    fi
+    side_box "SIDE MENU" "Inside the side menu: j and k move, ENTER picks a fuel (press it twice to confirm the swap), and h or ESC takes you back to the shop."
+    if [ $TUTSKIP -eq 0 ]; then
+        local pc
+        for pc in 1 2 3 4 3 2 1 0
+        do
+            PCHOICE=$pc
+            draw_panel
+            nap 0.45
+        done
+    fi
+    FOCUS=0
+    PCONF=-1
+    PANMSG=""
+    set_help
+    draw_menu
+    draw_panel
+
+    side_box "THE FUELS" "Battery: cheap, but it WEARS OUT while you drive, so replace it before it dies. Diesel: efficient. Biofuel: zombie kills give fuel. Nuclear: a huge tank, you barely need fuel again."
+    side_box "EXTRAS" "The SOLAR carriage is unlocked now: it charges a battery while you drive. FUEL UPGRADE adds tank space. Careful: swapping fuel resets your tank to 50%."
+
+    FOCUS=0
+    PCONF=-1
+    PANMSG=""
+    CHOICE=$IDX_FUEL
+    set_help
+    draw_menu
+    draw_panel
+    TUTSKIP=0
+}
+
 shop() {
     CHOICE=0
     VIEW=0
@@ -984,6 +1249,10 @@ shop() {
     if [ $VISIBLE -gt $n ]; then VISIBLE=$n; fi
     if [ $VISIBLE -lt 5 ]; then VISIBLE=5; fi
 
+    SIDEW=$((WIDTH - PCOL - 2))
+    if [ $SIDEW -gt 46 ]; then SIDEW=46; fi
+    if [ $SIDEW -lt 34 ]; then SIDEW=34; fi
+
     set_help
 
     while read -rsn1 -t 0.01 JUNK; do :; done
@@ -991,6 +1260,10 @@ shop() {
     draw_stats
     draw_menu
     draw_panel
+
+    if [ $TUT1 -eq 0 ]; then
+        tut_station
+    fi
 
     while true
     do
@@ -1068,6 +1341,10 @@ shop() {
         draw_stats
         draw_menu
         draw_panel
+
+        if [ $FUELCARS -gt 0 ] && [ $TUTF -eq 0 ]; then
+            tut_fuel
+        fi
     done
 
     local last=$((MENUTOP + 1 + VISIBLE + 2))
@@ -1245,7 +1522,15 @@ do
 
                 kill_zombie $z ram
 
-                if [ $((RANDOM % (4 + EFF))) -eq 0 ]; then
+                # a Brute always hurts the train when no plow is installed
+                HURT=0
+                if [ $T -eq 2 ] && [ $FRONTLVL -eq 0 ]; then
+                    HURT=1
+                elif [ $((RANDOM % (4 + EFF))) -eq 0 ]; then
+                    HURT=1
+                fi
+
+                if [ $HURT -eq 1 ]; then
                     DMG=$((ZDMGT[T] - 2 * EFF))
                     if [ $DMG -lt 1 ]; then
                         DMG=1
@@ -1265,6 +1550,16 @@ do
             fi
         fi
     done
+
+    if [ $TUTZ -eq 0 ] && [ "$STATE" != "shop" ]; then
+        for ((z=0; z<MAXZ; z++))
+        do
+            if [ ${ZALIVE[$z]} -eq 1 ]; then
+                tut_zombie
+                break
+            fi
+        done
+    fi
 
     # gun carriage auto fire
     if [ $GUNS -gt 0 ] && [ $AMMO -gt 0 ]; then
@@ -1297,6 +1592,28 @@ do
     # solar carriage charges the battery while driving
     if [ $SOLARCARS -eq 1 ] && [ $FTYPE -eq 1 ] && [ "$STATE" != "shop" ] && [ $FUEL -lt $MAXFUEL ] && [ $((FRAME % SOLAREVERY)) -eq 0 ]; then
         FUEL=$((FUEL + 1))
+    fi
+
+    # battery wear
+    if [ $FTYPE -eq 1 ] && [ "$STATE" != "shop" ] && [ $((FRAME % BATWEAREVERY)) -eq 0 ]; then
+        BATDUR=$((BATDUR - 1))
+        recalc_maxfuel
+        if [ $FUEL -gt $MAXFUEL ]; then
+            FUEL=$MAXFUEL
+        fi
+        if [ $BATDUR -le 0 ]; then
+            BATDUR=0
+            BATDEAD=1
+            FUEL=0
+            MSG="BATTERY DEAD!"
+            MSGTIMER=20
+        elif [ $BATDUR -eq 30 ]; then
+            MSG="battery wearing out! replace it soon"
+            MSGTIMER=20
+        elif [ $BATDUR -eq 10 ]; then
+            MSG="battery failing! replace it NOW"
+            MSGTIMER=20
+        fi
     fi
 
     draw_stats
@@ -1333,6 +1650,8 @@ done
 clear
 if [ $HEALTH -le 0 ]; then
     echo "GAME OVER - zombies wrecked your train"
+elif [ $BATDEAD -eq 1 ]; then
+    echo "GAME OVER - your battery died"
 else
     echo "GAME OVER - out of fuel"
 fi
