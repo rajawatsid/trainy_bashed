@@ -1,12 +1,17 @@
 # trainy_bashed
 choo choo train
 
-## game ideas
+## game idea
 - you start with a simple train, nothing attached
 - you are driving a train in a zombie apocalypse
-- you upgrade your train on stops and number of zombies you are kill - and get loot
+- you upgrade your train on stops and number of zombies you are kill - and get scraps
 - you have to survive the stations and can upgrade only when you reach a station
-- every time you kill zombie it give a drop, drop can upgrade the train
+- every time you kill zombie it gives scraps, scraps can be traded to upgrade the train
+
+## to install, run
+```
+curl -fsSL https://raw.githubusercontent.com/rajawatsid/trainy_bashed/main/install.sh | bash
+```
 
 ## roadmaps
 ### make moving train
