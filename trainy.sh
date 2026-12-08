@@ -178,6 +178,24 @@ clear
 tput civis
 stty -echo
 
+# for macOS Bash 3.2, in which "read -t" only takes whole seconds
+# tread <seconds> <var> [count]: timed key read that works on old and new Bash
+if (( BASH_VERSINFO[0] >= 4 )); then
+    tread() { IFS= read -rsn"${3:-1}" -t "$1" "$2"; }
+else
+    stty -icanon min 1 time 0
+    tread() {
+        local _key _rc
+        _key=$(perl -e '$r = ""; vec($r, 0, 1) = 1;
+            exit 1 unless select($r, undef, undef, $ARGV[0]) > 0;
+            exit 1 unless sysread(STDIN, $k, $ARGV[1]);
+            print $k' "$1" "${3:-1}")
+        _rc=$?
+        printf -v "$2" '%s' "$_key"
+        return $_rc
+    }
+fi
+
 goto() {
     printf '\033[%d;%dH' $(($1 + 1)) $(($2 + 1))
 }
@@ -1216,7 +1234,7 @@ buy_fuelup() {
 # ---------------------------------------------------------------
 
 nap() {
-    read -rsn1 -t "$1" JUNK
+    tread "$1" JUNK
 }
 
 # tut_box <row> <col> <width> <title> <text>
@@ -1265,7 +1283,7 @@ tut_box() {
             for ((c=0; c<${#line}; c++))
             do
                 printf '%s' "${line:$c:1}"
-                if read -rsn1 -t 0.015 JUNK; then
+                if tread 0.015 JUNK; then
                     fast=1
                     printf '%s' "${line:$((c + 1))}"
                     break
@@ -1280,7 +1298,7 @@ tut_box() {
     local K REST
     read -rsn1 K
     if [ "$K" = $'\e' ]; then
-        read -rsn2 -t 0.05 REST
+        tread 0.05 REST 2
     fi
     if [ "$K" = "s" ] || [ "$K" = "S" ]; then
         TUTSKIP=1
@@ -1322,7 +1340,7 @@ tut_zombie() {
     tut_box 12 2 $bw "HOW TO SURVIVE" "Zombies shamble toward your train. Ram them with the front of the engine to collect SCRAP, but a hit can hurt you. Stations along the way sell fuel, repairs and upgrades. Keep rolling and watch your FUEL: if the tank runs dry, it is over."
 
     TUTSKIP=0
-    while read -rsn1 -t 0.01 JUNK; do :; done
+    while tread 0.01 JUNK; do :; done
 }
 
 TUTT=([0]="REFUEL" [1]="REPAIR" [2]="AMMO" [3]="ROUNDS" [4]="FRONT PLOW" [5]="PLOW REPAIR" [6]="GUN CARRIAGE" [7]="AMMO CARRIAGE" [8]="FUEL CARRIAGE" [11]="RESUME JOURNEY")
@@ -1448,7 +1466,7 @@ shop() {
 
     set_help
 
-    while read -rsn1 -t 0.01 JUNK; do :; done
+    while tread 0.01 JUNK; do :; done
 
     draw_stats
     draw_menu
@@ -1462,7 +1480,7 @@ shop() {
     do
         read -rsn1 KEY
         if [ "$KEY" = $'\e' ]; then
-            read -rsn2 -t 0.1 REST
+            tread 0.1 REST 2
             KEY="$KEY$REST"
         fi
 
@@ -1584,13 +1602,13 @@ title_screen() {
             printf '\033[K'
         fi
         FRAME=$((FRAME + 1))
-        if read -rsn1 -t 0.12 pk; then
+        if tread 0.12 pk; then
             break
         fi
     done
 
     if [ "$pk" = $'\e' ]; then
-        read -rsn2 -t 0.05 pk2
+        tread 0.05 pk2 2
     fi
     if [ "$pk" = "q" ] || [ "$pk" = "Q" ]; then
         clear
@@ -1608,7 +1626,7 @@ title_screen() {
 
 death_screen() {
     local cause=$1 shade r
-    while read -rsn1 -t 0.05 JUNK; do :; done
+    while tread 0.05 JUNK; do :; done
     clear
 
     local rows
@@ -1636,7 +1654,7 @@ death_screen() {
     center $((top + 7)) "$cause" "31"
     center $((top + 9)) "Kills: $KILLS     Scrap: $SCRAP     Distance: $DISTANCE" "0"
 
-    while read -rsn1 -t 0.05 JUNK; do :; done
+    while tread 0.05 JUNK; do :; done
     nap 1
     center $((top + 12)) "[ press any key to exit ]" "2"
     read -rsn1 JUNK
@@ -1923,7 +1941,7 @@ do
     FRAME=$((FRAME + 1))
 
     PRESS=""
-    read -rsn1 -t $DELAY PRESS
+    tread $DELAY PRESS
     if [ "$PRESS" = " " ]; then
         shoot
     fi
